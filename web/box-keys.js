@@ -83,6 +83,37 @@ export function parseKey(text, apple = APPLE) {
     return key;
 }
 
+/** What the app or the text fields need from a key with Ctrl or ⌘ alone (or with Shift): the launcher, and editing. */
+const EDITING = new Set(["k", "a", "c", "v", "x", "y", "z"]);
+
+/**
+ * A key that runs an action anywhere in the app (`pocket.launcher`'s `keys`, and one that a person records), parsed; null
+ * when an action must not have it. It has Ctrl, Alt, or ⌘, or is a function key, so that typing never runs an action. The
+ * keys that open sessions (Alt+1 to 9), the launcher, and what edits text stay the app's.
+ */
+export function parseActionKey(text, apple = APPLE) {
+    const key = parseKey(text, apple);
+
+    if (key === null || ["Escape", "Enter", "Tab"].includes(key.key)) {
+        return null;
+    }
+
+    const command = key.ctrlKey || key.metaKey;
+
+    if (!command && !key.altKey) {
+        return /^F\d+$/.test(key.key) ? key : null;
+    }
+
+    if (
+        (command && !key.altKey && EDITING.has(key.key)) ||
+        (key.altKey && !command && !key.shiftKey && /^[1-9]$/.test(key.key))
+    ) {
+        return null;
+    }
+
+    return key;
+}
+
 /** A spec's `keys`, one or a list of up to 8, parsed: null when one is not a key. */
 export function parseKeys(keys, apple = APPLE) {
     const list = typeof keys === "string" ? [keys] : keys;

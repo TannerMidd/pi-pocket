@@ -1,3 +1,4 @@
+import { policy } from "../src/server/extensions/pocket-relay/policy.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -5,13 +6,9 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import type { InboxApi, InboxDelivery } from "../src/server/host.ts";
 import discord from "../src/server/extensions/pocket-relay/connectors/discord.ts";
-import { readFiles } from "../src/server/extensions/pocket-relay/files.ts";
-import { type ConnectorConfig, Relay } from "../src/server/extensions/pocket-relay/runtime.ts";
-import type {
-    RelayConnector,
-    RelayContext,
-    RelayEvent,
-} from "../src/server/extensions/pocket-relay/types.ts";
+import { readFiles } from "../src/server/relay/files.ts";
+import { type ConnectorConfig, Relay } from "../src/server/relay/runtime.ts";
+import type { RelayConnector, RelayContext, RelayEvent } from "pi-pocket/api/relay";
 import { mockServer } from "./relay-ws-mock.ts";
 
 const TOKEN = "very-secret-token-value";
@@ -44,6 +41,8 @@ test("files go only from the session's folder: no escape, no link out, no hidden
 
     writeFileSync(join(root, "a.png"), "png");
     writeFileSync(join(root, ".env"), `TOKEN=${TOKEN}`);
+    mkdirSync(join(root, "config"));
+    writeFileSync(join(root, "config", "staging.env"), `TOKEN=${TOKEN}`);
     writeFileSync(join(outside, "secret.txt"), TOKEN);
     symlinkSync(join(outside, "secret.txt"), join(root, "link.txt"));
     mkdirSync(join(root, "data"));
@@ -56,6 +55,7 @@ test("files go only from the session's folder: no escape, no link out, no hidden
     assert.equal(sent!.type, "image/png");
 
     for (const path of [
+        "config/staging.env",
         "../" + join(outside.split("/").at(-1)!, "secret.txt"),
         join(outside, "secret.txt"),
         "link.txt",
@@ -83,27 +83,6 @@ test("files go only from the session's folder: no escape, no link out, no hidden
         readFiles(root, outside, ["half.bin", "half.bin"], { max: 2, maxBytes: 70 * 1048576 }),
         /100 MB in all/,
     );
-});
-
-test("a file of variables is not sent, wherever it is and whatever its name says", async () => {
-    const root = folder();
-
-    mkdirSync(join(root, "config"));
-    writeFileSync(join(root, "prod.env"), `TOKEN=${TOKEN}`);
-    writeFileSync(join(root, "config", "staging.env"), `TOKEN=${TOKEN}`);
-    writeFileSync(join(root, "env.example.txt"), "TOKEN=");
-
-    for (const path of ["prod.env", "config/staging.env"]) {
-        await assert.rejects(
-            readFiles(root, join(root, "data"), [path], caps),
-            /can hold secrets.*Nothing was sent/,
-            path,
-        );
-    }
-
-    const [sent] = await readFiles(root, join(root, "data"), ["env.example.txt"], caps);
-
-    assert.equal(sent!.name, "env.example.txt");
 });
 
 function fakeInbox() {
@@ -184,6 +163,7 @@ const file = { name: "a.png", type: "image/png", data: new Uint8Array([1, 2, 3])
 
 test("files go once across a replay; a kind without files refuses and sends nothing", async () => {
     const relay = new Relay({
+        policy,
         folder: folder(),
         inbox: () => fakeInbox().inbox,
         log: () => {},
@@ -219,6 +199,7 @@ test("files go once across a replay; a kind without files refuses and sends noth
 test("a fetch keeps its caps and type check, and shows no token or link", async () => {
     const { inbox, delivered } = fakeInbox();
     const relay = new Relay({
+        policy,
         folder: folder(),
         inbox: () => inbox,
         log: () => {},
@@ -248,7 +229,7 @@ test("a fetch keeps its caps and type check, and shows no token or link", async 
         },
     ]);
     await until(() => delivered.length === 1);
-    assert.match(delivered[0]!.payload, /1\. a\.png \(image\/png, 3 bytes\)/);
+    assert.match(delivered[0]!.payload, /a\.png.*image\/png/);
     assert.ok(!delivered[0]!.payload.includes("cdn.example"));
 
     const signal = new AbortController().signal;

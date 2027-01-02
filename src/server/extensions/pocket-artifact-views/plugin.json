@@ -1,0 +1,11 @@
+{
+    "title": "Artifact views",
+    "order": 53,
+    "default": "on",
+    "library": {
+        "group": "Creation & display",
+        "icon": "artifact",
+        "line": "Show artifact lists, cards and viewer controls.",
+        "order": 253
+    }
+}

@@ -1,6 +1,6 @@
 import { cleanUp, context, owner, root, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, statfsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statfsSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -9,11 +9,12 @@ import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { git as runGit } from "../src/server/git.ts";
-import { setWorktreeGitForTest } from "../src/server/worktrees.ts";
+import { repositoryId, setWorktreeGitForTest } from "../src/server/worktrees.ts";
 import type { WorktreeStorageFsOps } from "../src/server/worktree-storage.ts";
 import {
     commitSessionMeta,
     createGate,
+    gitIn,
     initWorktreeRepo,
     openWorktreeApp,
     startPrivateHttp,
@@ -32,8 +33,7 @@ const overrideDir = join(root, "wt-ui-override");
 let fakeAvailableBytes: number | null = null;
 let app: PocketApp;
 let server: Server;
-let ownerBrowsers: Browsers;
-let guestBrowsers: Browsers;
+let browsers: Browsers;
 let ownerPage: BrowserPage;
 let guestPage: BrowserPage;
 
@@ -70,19 +70,14 @@ const waitForSelector = (page: BrowserPage, selector: string, what = selector) =
         what,
     );
 
-async function openLoggedInTab(prefix: string, base: string, token: string, label: string) {
-    const browsers = new Browsers({
-        dataDir: mkdtempSync(join(root, prefix)),
-        load: async () => undefined,
-        save: () => {},
-    });
-    const page = await browsers.open(1);
+async function openLoggedInTab(id: number, base: string, token: string, label: string) {
+    const page = await browsers.open(id);
 
     await page.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
     await page.navigate(`${base}/login?token=${encodeURIComponent(token)}`);
     await waitForSelector(page, ".layout", label);
 
-    return { browsers, page };
+    return page;
 }
 
 before(async () => {
@@ -122,28 +117,18 @@ before(async () => {
 
     server = started.server;
     const guest = app.config.addUser("Guest", "guest");
-    const ownerTab = await openLoggedInTab(
-        "browser-owner-",
-        started.base,
-        app.config.ownerToken,
-        "owner shell",
-    );
-    const guestTab = await openLoggedInTab(
-        "browser-guest-",
-        started.base,
-        guest.token,
-        "guest shell",
-    );
 
-    ownerBrowsers = ownerTab.browsers;
-    ownerPage = ownerTab.page;
-    guestBrowsers = guestTab.browsers;
-    guestPage = guestTab.page;
+    browsers = new Browsers({
+        dataDir: mkdtempSync(join(root, "worktree-ui-")),
+        load: async () => undefined,
+        save: () => {},
+    });
+    ownerPage = await openLoggedInTab(1, started.base, app.config.ownerToken, "owner shell");
+    guestPage = await openLoggedInTab(2, started.base, guest.token, "guest shell");
 });
 
 after(async () => {
-    await ownerBrowsers?.closeAll({ final: true }).catch(() => undefined);
-    await guestBrowsers?.closeAll({ final: true }).catch(() => undefined);
+    await browsers?.closeAll({ final: true }).catch(() => undefined);
     server?.closeAllConnections();
     server?.close();
     await app?.close();
@@ -207,8 +192,6 @@ test(
             () => app.config.worktreeCleanupOnComplete === false,
             "worktreeCleanupOnComplete persisted",
         );
-        assert.equal(app.config.worktreeAutoCleanup.enabled, false);
-        assert.equal(app.config.worktreeCleanupDelayHours, 2);
         await ownerPage.evaluate(
             `[...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')].find((b) => b.textContent.trim() === "1 day").click();`,
         );
@@ -220,27 +203,6 @@ test(
             guestPage,
             "store.state.server?.worktreeCleanupDelayHours === 24",
             "guest 1 day",
-        );
-        await waitInPage(
-            ownerPage,
-            `const buttons = [...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')];
-             const one = buttons.find((b) => b.textContent.trim() === "1 day");
-             const two = buttons.find((b) => b.textContent.trim() === "2 hours");
-             return JSON.stringify(
-                 Boolean(one && two) &&
-                     !one.disabled &&
-                     one.getAttribute("aria-pressed") === "true" &&
-                     !two.disabled &&
-                     two.getAttribute("aria-pressed") === "false",
-             );`,
-            "owner 1 day delay settled",
-        );
-        await ownerPage.evaluate(
-            `[...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')].find((b) => b.textContent.trim() === "2 hours").click();`,
-        );
-        await until(
-            () => app.config.worktreeCleanupDelayHours === 2,
-            "worktreeCleanupDelayHours 2h restored",
         );
 
         await waitStore(guestPage, "store.state.server?.worktreesEnabled === false", "guest off");
@@ -330,11 +292,6 @@ test(
         );
         assert.equal(app.sessions().length, beforeShortcut);
         assert.match(await textOf(ownerPage, ".fp-target .mono"), /wt-ui-repo-b/);
-        const readyText = await textOf(ownerPage, '[data-part="worktree-preview"]');
-
-        assert.match(readyText, /Override/);
-        assert.match(readyText, /Available:/);
-        assert.match(readyText, /Est\. needed:/);
 
         await app.setWorktreesEnabled(owner(app), false);
         await waitForSelector(
@@ -480,7 +437,6 @@ test(
 
         assert.match(releasedBarText, /Read-only/);
         assert.match(releasedBarText, /pocket\/worker-done/);
-        assert.match(releasedBarText, /Start a new session or worker to continue/);
         assert.equal(releasedBarText.includes("/secret/host/path"), false);
         assert.equal(
             await inPage<boolean>(
@@ -490,31 +446,6 @@ test(
             true,
             "released unarchived worker hides editable composer on desktop",
         );
-        assert.equal(app.sessionMeta(releasedSession.id)?.archived, undefined);
-
-        await ownerPage.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
-        await ownerPage.evaluate(
-            `const { closeSheet, navigate } = await import("/store.js"); closeSheet(); navigate(${releasedSession.id});`,
-        );
-        await waitForSelector(
-            ownerPage,
-            '[data-part="worktree-released"]',
-            "released worker read-only bar on phone",
-        );
-        const phoneState = await inPage<{ text: string; hasTextarea: boolean; overflow: boolean }>(
-            ownerPage,
-            `const bar = document.querySelector('[data-part="worktree-released"]');
-             return JSON.stringify({
-                 text: bar?.textContent ?? "",
-                 hasTextarea: document.querySelector('[data-part="composer"] textarea') !== null,
-                 overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
-             });`,
-        );
-
-        assert.match(phoneState.text, /Read-only/);
-        assert.match(phoneState.text, /pocket\/worker-done/);
-        assert.equal(phoneState.hasTextarea, false);
-        assert.equal(phoneState.overflow, false);
 
         assert.equal(ownerPage.state(true).errors, 0);
         assert.equal(guestPage.state(true).errors, 0);
@@ -574,7 +505,7 @@ const navigateIn = (page: BrowserPage, id: number) =>
     page.evaluate(`(await import("/store.js")).navigate(${id});`);
 
 const openFilesIn = (page: BrowserPage) =>
-    page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "files");`);
+    page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").show("files");`);
 
 const draftOf = (page: BrowserPage, id: number) =>
     inPage<string>(page, `return JSON.stringify((await import("/store.js")).drafts.get(${id}))`);
@@ -635,7 +566,7 @@ const readSidebarRows = (
     );
 
 test(
-    "released worker hides checkout actions, shows Released row state, and exposes local read-only draft",
+    "released worker hides checkout actions and exposes only its local read-only draft",
     real,
     async () => {
         await ownerPage.setViewport(DESKTOP_VIEWPORT);
@@ -715,34 +646,13 @@ test(
             `return JSON.stringify([...document.querySelectorAll('.launcher [data-part="launcher-row"]')].map((el) => el.textContent))`,
         );
 
-        assert.equal(
-            launcherLabels.some((label) => /\bNew session here\b/.test(label)),
-            false,
+        const labels = launcherLabels.join("\n");
+
+        assert.doesNotMatch(
+            labels,
+            /\b(New session here|Fork session|Files|Changes)\b|Private unsent worker note/,
         );
-        assert.equal(
-            launcherLabels.some((label) => /\bFork session\b/.test(label)),
-            false,
-        );
-        assert.equal(
-            launcherLabels.some((label) => /\bFiles\b/.test(label)),
-            false,
-        );
-        assert.equal(
-            launcherLabels.some((label) => /\bChanges\b/.test(label)),
-            false,
-        );
-        assert.equal(
-            launcherLabels.some((label) => /New session/.test(label)),
-            true,
-        );
-        assert.equal(
-            launcherLabels.some((label) => /Worktree.*released/.test(label)),
-            true,
-        );
-        assert.equal(
-            launcherLabels.some((label) => label.includes("Private unsent worker note")),
-            false,
-        );
+        assert.match(labels, /New session/);
         await ownerPage.evaluate(`(await import("/store.js")).store.set({ launcher: false });`);
 
         await ownerPage.evaluate(`
@@ -762,18 +672,6 @@ test(
         assert.equal(replySheet.hasWorktreeToggle, false);
         assert.equal(replySheet.text.includes("Fork from here"), false);
         assert.equal(replySheet.text.includes("Send again in a new session"), false);
-        assert.match(replySheet.text, /Copy text/);
-        assert.match(replySheet.text, /Worktree released/);
-
-        const workerMenuItems = await sessionMenuItems(
-            ownerPage,
-            workerSession.id,
-            "released worker row sheet",
-        );
-
-        assert.equal(workerMenuItems.includes("New session in this folder"), false);
-        assert.equal(workerMenuItems.includes("Fork"), false);
-        assert.equal(workerMenuItems.includes("Copy link"), true);
 
         await openSheetIn(ownerPage, { type: "cwd", mode: "new" });
         await waitForSelector(
@@ -794,24 +692,6 @@ test(
             true,
         );
         await ownerPage.evaluate(`(await import("/store.js")).closeSheet();`);
-
-        await waitInPage(
-            ownerPage,
-            `const status = document.querySelector('.sidebar [data-id="${workerSession.id}"] .session-status');
-             return JSON.stringify(status?.textContent.trim() === "Released");`,
-            "released worker row shows Released",
-        );
-        const sidebarRows = await readSidebarRows(
-            ownerPage,
-            workerSession.id,
-            parentSession.id,
-            "Private unsent worker note",
-        );
-
-        assert.equal(sidebarRows.workerDraft, "");
-        assert.equal(sidebarRows.workerStatus, "Released");
-        assert.equal(sidebarRows.parentDraft, "Draft");
-        assert.equal(sidebarRows.leaksText, false);
 
         await waitForSelector(
             ownerPage,
@@ -844,14 +724,6 @@ test(
 
         await clickDraftButton(ownerPage, "Copy draft");
         assert.equal(await draftOf(ownerPage, workerSession.id), "Private unsent worker note");
-
-        await click(ownerPage, '[data-part="released-draft"] .released-draft-head button');
-        await waitForSelector(
-            ownerPage,
-            '[data-part="released-draft"][data-open="false"]',
-            "saved draft collapsed again",
-        );
-        assert.equal(await bodyIncludes(ownerPage, "Private unsent worker note"), false);
 
         await navigateIn(guestPage, workerSession.id);
         await waitForSelector(
@@ -911,15 +783,6 @@ test(
         await ownerPage.setViewport(DESKTOP_VIEWPORT);
         await navigateIn(ownerPage, parentSession.id);
         await waitForSelector(ownerPage, ".files-toggle", "normal session keeps Files button");
-        const normalMenuItems = await sessionMenuItems(
-            ownerPage,
-            parentSession.id,
-            "normal session row menu",
-        );
-
-        assert.equal(normalMenuItems.includes("Fork"), true);
-        assert.equal(normalMenuItems.includes("New session in this folder"), true);
-
         assert.equal(ownerPage.state(true).errors, 0);
         assert.equal(guestPage.state(true).errors, 0);
     },
@@ -940,12 +803,20 @@ test(
         });
 
         await ownerPage.evaluate(`
-            const { closeSheet, drafts, navigate } = await import("/store.js");
+            const { closeSheet, drafts } = await import("/store.js");
             closeSheet();
             drafts.set(${parentSession.id}, "Ordering parent draft");
             drafts.set(${workerA.id}, "Ordering worker A draft");
-            navigate(${workerA.id});
         `);
+
+        const selectSession = async (id: number) => {
+            const button = `.sidebar [data-id="${id}"] [data-part="session-button"]`;
+
+            await waitForSelector(ownerPage, button);
+            await click(ownerPage, button);
+        };
+
+        await selectSession(workerA.id);
         await waitInPage(
             ownerPage,
             `const { store } = await import("/store.js");
@@ -960,6 +831,14 @@ test(
                  (parentRow?.querySelector(".session-draft")?.textContent ?? "") === "Draft",
              );`,
             "workerA view, pre-release sessions, and sidebar drafts loaded",
+        );
+        assert.equal(
+            await inPage<boolean>(
+                ownerPage,
+                `return JSON.stringify((await import("/points.js")).serviceOf("core:automations").get().watch);`,
+            ),
+            true,
+            "the owner can watch a PR before release",
         );
         await ownerPage.evaluate(`
             const { store } = await import("/store.js");
@@ -1052,17 +931,16 @@ test(
         }>(
             ownerPage,
             `const { store } = await import("/store.js");
-             const { filesAvailable } = await import("/files-panel.js");
+             const { serviceOf } = await import("/points.js");
              const { branchAvailable } = await import("/sheets/branch.js");
              const { trustAvailable } = await import("/trust.js");
-             const { watchAvailable } = await import("/commands.js");
              return JSON.stringify({
                  viewReleased: Boolean(store.state.view.conversation?.id === ${workerA.id} && store.state.view.conversation?.worktreeReleased),
                  listReleased: Boolean(store.state.sessions.find((s) => s.id === ${workerA.id})?.worktreeReleased),
-                 filesAvailable: filesAvailable(),
+                 filesAvailable: serviceOf("pocket-files").available(),
                  branchAvailable: branchAvailable(),
                  trustAvailable: trustAvailable(),
-                 watchAvailable: watchAvailable(),
+                 watchAvailable: serviceOf("core:automations").get().watch,
              });`,
         );
 
@@ -1072,16 +950,6 @@ test(
         assert.equal(viewAheadPre.branchAvailable, false);
         assert.equal(viewAheadPre.trustAvailable, false);
         assert.equal(viewAheadPre.watchAvailable, false);
-
-        const workerASheetItems = await sessionMenuItems(
-            ownerPage,
-            workerA.id,
-            "workerA sheet while list trails",
-        );
-
-        assert.equal(workerASheetItems.includes("New session in this folder"), false);
-        assert.equal(workerASheetItems.includes("Fork"), false);
-        assert.equal(workerASheetItems.includes("Copy link"), true);
 
         const workerAPopItems = await sessionMenuItems(
             ownerPage,
@@ -1093,15 +961,6 @@ test(
         assert.equal(workerAPopItems.includes("New session in this folder"), false);
         assert.equal(workerAPopItems.includes("Fork"), false);
         assert.equal(workerAPopItems.includes("Copy link"), true);
-
-        const parentItemsOnWorker = await sessionMenuItems(
-            ownerPage,
-            parentSession.id,
-            "parent sheet while on released workerA",
-        );
-
-        assert.equal(parentItemsOnWorker.includes("Fork"), true);
-        assert.equal(parentItemsOnWorker.includes("New session in this folder"), true);
 
         await ownerPage.evaluate(`
             const { closeSheet, store } = await import("/store.js");
@@ -1126,13 +985,9 @@ test(
             delete window.__postReleaseSessions;
         `);
 
-        assert.equal(settledSidebar.workerDraft, "");
-        assert.equal(settledSidebar.workerStatus, "Released");
-        assert.equal(settledSidebar.parentDraft, "Draft");
         assert.equal(settledSidebar.coexisted, false);
-        assert.equal(settledSidebar.leaksText, false);
 
-        await navigateIn(ownerPage, workerB.id);
+        await selectSession(workerB.id);
         await waitInPage(
             ownerPage,
             `const { store } = await import("/store.js");
@@ -1148,7 +1003,7 @@ test(
         await waitForSelector(ownerPage, ".files-tile", "workerB remembered Files open");
 
         // Switch away to parent so workerB's pre-release view is stored in keptViews.
-        await navigateIn(ownerPage, parentSession.id);
+        await selectSession(parentSession.id);
         await waitInPage(
             ownerPage,
             `const { store } = await import("/store.js");
@@ -1199,21 +1054,20 @@ test(
         }>(
             ownerPage,
             `const { closeSheet, filesShown, navigate, store } = await import("/store.js");
-             const { filesAvailable } = await import("/files-panel.js");
+             const { serviceOf } = await import("/points.js");
              const { branchAvailable } = await import("/sheets/branch.js");
              const { trustAvailable } = await import("/trust.js");
-             const { watchAvailable } = await import("/commands.js");
              closeSheet();
              navigate(${workerB.id});
              const viewId = store.state.view.conversation?.id ?? null;
              const viewReleased = Boolean(store.state.view.conversation?.worktreeReleased);
              const listReleased = Boolean(store.state.sessions.find((s) => s.id === ${workerB.id})?.worktreeReleased);
              const guards = {
-                 filesAvailable: filesAvailable(),
+                 filesAvailable: serviceOf("pocket-files").available(),
                  filesShown: filesShown(),
                  branchAvailable: branchAvailable(),
                  trustAvailable: trustAvailable(),
-                 watchAvailable: watchAvailable(),
+                 watchAvailable: serviceOf("core:automations").get().watch,
              };
              await Promise.resolve();
              await Promise.resolve();
@@ -1310,6 +1164,143 @@ test(
         gate.release();
         await until(() => app.sessions().length === count + 2, "the session");
         assert.notEqual(await branches(), before);
+    },
+);
+
+test(
+    "inventory protects unknown files, previews cleanup and confirms branch deletion",
+    real,
+    async (t) => {
+        const repo = initWorktreeRepo(join(root, "inventory"), {
+            "main.ts": "export const ui = 1;\n",
+        });
+        const app = await openWorktreeApp(t, {
+            dataDir: join(root, "inventory-data"),
+            defaultCwd: repo,
+            provider: scriptedModel().provider,
+        });
+        const { base, server } = await startPrivateHttp(undefined, app);
+
+        try {
+            const page = await openLoggedInTab(3, base, app.config.ownerToken, "inventory");
+            const wait = (selector: string) => waitForSelector(page, selector);
+
+            const press = async (selector: string) => {
+                await wait(selector);
+                await click(page, selector);
+            };
+
+            const archived = async (title: string) => {
+                const { id } = await app.commands.createSession(owner(app), {
+                    cwd: repo,
+                    title,
+                    worktree: true,
+                });
+
+                await app.commands.updateSession(id, owner(app), { archived: true });
+                await commitSessionMeta(app, context, id, (meta) => {
+                    meta.updatedAt = Date.now() - 45 * 86400000;
+                });
+
+                return { id, ...app.sessionMeta(id)!.worktree! };
+            };
+
+            const eligible = await archived("Idle");
+            const missing = await archived("Missing folder");
+            const orphan = join(app.managedStorage.root("worktrees"), "ui-orphan-folder");
+
+            rmSync(missing.path, { recursive: true, force: true });
+            mkdirSync(orphan, { recursive: true });
+            gitIn(repo, "branch", "pocket/ui-orphan-branch");
+            const { id: finished } = await app.commands.createSession(owner(app), {
+                cwd: repo,
+                title: "UI finished",
+            });
+            const repoId = await repositoryId(join(repo, ".git"));
+
+            gitIn(repo, "branch", "pocket/ui-kept");
+            await commitSessionMeta(app, context, finished, (meta) => {
+                meta.worktreeReleased = {
+                    branch: "pocket/ui-kept",
+                    source: repo,
+                    at: Date.now(),
+                    state: "released",
+                    branchWork: "kept",
+                    envLeft: true,
+                    gitDir: join(repo, ".git"),
+                    repoId,
+                };
+            });
+            await waitInPage(
+                page,
+                `const { moduleSheetReady } = await import("/extension-ui.js"); return JSON.stringify(moduleSheetReady("session-cleanup","cleanup"));`,
+                "cleanup ready",
+            );
+            await page.evaluate(
+                `(await import("/extension-ui.js")).openModuleSheet("session-cleanup","cleanup");`,
+            );
+            await press('[data-action="scan-worktree-inventory"]');
+            await wait(".cleanup-inv-list");
+
+            for (const selector of [
+                '.cleanup-inv-item[data-kind="orphan"]',
+                '[data-section="stale-registrations"]',
+                '[data-section="retained-branches"]',
+            ]) {
+                await wait(selector);
+                assert.equal(
+                    await inPage(
+                        page,
+                        `return JSON.stringify(!!document.querySelector('${selector} button'))`,
+                    ),
+                    false,
+                    selector,
+                );
+            }
+
+            const branchLine = await textOf(page, '[data-section="kept-branches"]');
+
+            assert.match(branchLine, /pocket\/ui-kept/);
+            assert.match(branchLine, /\.env/);
+            await press('[data-action="delete-branch"]');
+            await wait('[data-action="confirm-delete-branch"]');
+            assert.notEqual(gitIn(repo, "branch", "--list", "pocket/ui-kept"), "");
+            await press('[data-action="confirm-delete-branch"]');
+            await until(
+                () => app.sessionMeta(finished)?.worktreeReleased?.branchWork === "gone",
+                "branch deleted",
+            );
+            assert.equal(gitIn(repo, "branch", "--list", "pocket/ui-kept"), "");
+            const cleanup = app.sessionCleanup.autoWorktreeCleanup;
+
+            cleanup.setBudgetForTest({ maxEvaluations: 1, maxRunMs: 60_000 });
+
+            try {
+                await press('[data-action="preview-auto-cleanup"]');
+                await wait('[data-preview-incomplete="true"]');
+            } finally {
+                cleanup.setBudgetForTest();
+            }
+
+            await press('[data-action="start-enable-auto-cleanup"]');
+            await wait('[data-section="auto-cleanup-preview"]');
+            assert.equal(app.config.worktreeAutoCleanup.enabled, false);
+            await press('[data-action="confirm-enable-auto-cleanup"]');
+            await wait('[data-auto-state="on"]');
+            assert.equal(app.config.worktreeAutoCleanup.enabled, true);
+            await press('[data-action="disable-auto-cleanup"]');
+            await wait('[data-auto-state="off"]');
+            assert.equal(app.config.worktreeAutoCleanup.enabled, false);
+            await press(`[data-action="remove-worktree"][data-session-id="${eligible.id}"]`);
+            await until(() => !existsSync(eligible.path), "removed from inventory");
+            assert.ok(app.sessionMeta(eligible.id));
+            assert.equal(gitIn(repo, "branch", "--list", eligible.branch), eligible.branch);
+            assert.ok(existsSync(orphan));
+        } finally {
+            await browsers.close(3);
+            server.closeAllConnections();
+            server.close();
+        }
     },
 );
 

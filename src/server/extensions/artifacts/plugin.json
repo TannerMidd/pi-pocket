@@ -1,0 +1,13 @@
+{
+    "title": "Artifacts",
+    "order": 30,
+    "default": "on-in-old-profiles",
+    "tools": ["artifact", "artifact_inline"],
+    "commands": ["artifacts"],
+    "library": {
+        "group": "Creation & display",
+        "icon": "artifact",
+        "line": "Publish pages, slides and other artifacts.",
+        "order": 250
+    }
+}

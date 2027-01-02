@@ -1,0 +1,11 @@
+{
+    "title": "System prompt",
+    "order": 10,
+    "default": "on-in-old-profiles",
+    "library": {
+        "group": "Tools & system",
+        "icon": "chat",
+        "line": "Provide Pi’s system instructions.",
+        "order": 320
+    }
+}

@@ -7,7 +7,7 @@ import {
     type RelayEvent,
     type RelayFile,
     type RelayOutFile,
-} from "../types.ts";
+} from "pi-pocket/api/relay";
 
 /** Synapse takes 50 MB by default; a homeserver with a lower limit refuses, and nothing is sent. */
 const MAX_UPLOAD = 50 * 1024 * 1024;

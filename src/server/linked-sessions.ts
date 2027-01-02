@@ -21,20 +21,20 @@ import {
     type LiveRun,
     type ModelRef,
     type SubmissionId,
-    type ToolExecutionApi,
     type Tx,
 } from "@earendil-works/pi-durable";
+import type { ApprovalCall } from "./api/approvals.ts";
 import type { PocketApp } from "./app.ts";
 import { detectClippedSource, isCitableEntry } from "./compaction-evidence.ts";
 import { ARCHIVED_LINE, RESTORED_LINE } from "./collab.ts";
 import { afterLabel, type User } from "./config.ts";
 import type {
     HumanLinkedSessions,
+    ExtensionWeb,
     LinkedActivity,
     LinkedHistoryItem,
     LinkedHistoryResult,
     LinkedSession,
-    LinkedSessionsApi,
 } from "./host.ts";
 import type { RequestActor } from "./extension-request.ts";
 import {
@@ -49,7 +49,9 @@ import {
     TurnsDoc,
 } from "./docs.ts";
 import { ChooseModelError, describe, HttpError } from "./errors.ts";
+import { inheritSharing } from "./sharing-docs.ts";
 import { fromOutside } from "./inbox.ts";
+import { noteLinkedInput } from "./app/owner-input.ts";
 import {
     CONTEXT_BLOCK,
     FILE_BLOCK,
@@ -376,6 +378,7 @@ type RunEnd = {
     answer?: number;
     anchor: number;
     latest?: number;
+    settledInputs?: SubmissionId[];
 };
 
 /** How long a change to a file counts for the same-file note, and how many changes and folders memory keeps. */
@@ -561,7 +564,7 @@ export function callKey(source: ConversationId, key: string): string {
     return createHash("sha256").update(`${source}:${key}`).digest("hex");
 }
 
-export class LinkedSessions implements LinkedSessionsApi {
+export class LinkedSessions {
     readonly ownerApprovals: LinkedApprovals;
     readonly #app: PocketApp;
     /**
@@ -603,6 +606,22 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         return this.#person(source, previous?.by);
+    }
+
+    /** A linked message or answer becomes part of the receiving session, not only the requester's view. */
+    #audienceCanSee(receiving: ConversationId, origin: ConversationId): boolean {
+        const app = this.#app;
+
+        return app.config.users.every(
+            (user) => !app.canSee(user, receiving) || app.canSee(user, origin),
+        );
+    }
+
+    #requireDelivery(source: ConversationId, target: ConversationId): void {
+        if (!this.#audienceCanSee(target, source)) {
+            // A report can go later if sharing changes. A direct send fails back to the sending agent.
+            throw new HttpError(409, "Not everyone who sees the destination can see this session.");
+        }
     }
 
     async #maySend(source: ConversationId, user: User, actor?: RequestActor): Promise<void> {
@@ -985,6 +1004,10 @@ export class LinkedSessions implements LinkedSessionsApi {
                     : ((await tx.entry(end.answer as never))?.model?.[0] as
                           AssistantMessage | undefined);
 
+            if (settled && outcome === "done") {
+                end.settledInputs = [...settled] as SubmissionId[];
+            }
+
             return { end, sent, answer };
         }, context);
     }
@@ -1200,6 +1223,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         // The lead's checks, before the classifier reads the answer: a report that waits costs no call.
+        this.#requireDelivery(id, lead);
         await app.requireDriver(lead, user);
         app.spend.check(user, lead);
 
@@ -1306,7 +1330,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             end.outcome === "aborted" ? { stopped: stoppedWords(end.stop) } : end.outcome,
             label,
             worktreeNote,
-            { skipExistingCheck: true },
+            { skipExistingCheck: true, settledInputs: end.settledInputs ?? [] },
         );
 
         if (this.#owed.delete(owed)) {
@@ -1362,7 +1386,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     /** Why linked-session reports to `lead` are currently held back (spend limit), or undefined if none wait. */
     heldFor(lead: ConversationId): string | undefined {
         for (const owed of this.#owed.values()) {
-            if (owed.lead === lead) {
+            if (owed.lead === lead && this.#audienceCanSee(lead, owed.id)) {
                 return this.#app.spend.heldBack(lead);
             }
         }
@@ -1386,12 +1410,16 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         const what = outcome === "done" ? "finished" : outcome;
+        // A lead notice would reveal even the existence of a private worker. Notify only the worker instead.
+        const shared = this.#audienceCanSee(lead, id);
 
         if ((error as { status?: unknown } | null)?.status !== 409 || end === undefined) {
             this.#app.notice(
                 "warning",
-                `A linked session ${what}, but its report was not taken: ${describe(error)}`,
-                lead,
+                shared
+                    ? `A linked session ${what}, but its report was not taken: ${describe(error)}`
+                    : "This session's report was not taken.",
+                shared ? lead : id,
             );
 
             return;
@@ -1404,8 +1432,10 @@ export class LinkedSessions implements LinkedSessionsApi {
         if (!had) {
             this.#app.notice(
                 "info",
-                `A linked session ${what}; its report waits until this session can take it: ${describe(error)}`,
-                lead,
+                shared
+                    ? `A linked session ${what}; its report waits until this session can take it: ${describe(error)}`
+                    : "This session's report waits until everyone at the destination can see this session.",
+                shared ? lead : id,
             );
         }
 
@@ -1733,6 +1763,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     async stopCall(
         source: ConversationId,
         request: { to: string; callId?: string; run?: number; quiet?: string },
+        requestedBy?: string,
     ): Promise<boolean> {
         const peers =
             (await this.#app.harness.snapshot(LinkedSessionPeersDoc, source, context))?.peers ?? {};
@@ -1742,6 +1773,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         if (
             target === undefined ||
+            (requestedBy !== undefined && by !== requestedBy) ||
             !this.#leads(source, target as unknown as ConversationId) ||
             !this.#app.steeringUser(source, by) ||
             !this.#app.steeringUser(target as unknown as ConversationId, by)
@@ -1757,7 +1789,14 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const live = await this.#app.harness.snapshot(LiveDoc, id, context);
 
-        if (live?.run === undefined || Number(live.run.taskId) !== request.run) {
+        if (
+            live?.run === undefined ||
+            Number(live.run.taskId) !== request.run ||
+            this.#app.attribution.requesterOf(source) !== by ||
+            !this.#leads(source, id) ||
+            !this.#app.steeringUser(source, by) ||
+            !this.#app.steeringUser(id, by)
+        ) {
             return false;
         }
 
@@ -2115,9 +2154,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             );
         }
 
-        const audience = app.config.users.filter((each) => app.canSee(each, source));
-
-        if (!audience.every((each) => app.canSee(each, id))) {
+        if (!this.#audienceCanSee(source, id)) {
             throw new HttpError(
                 403,
                 "Not everyone who sees this session can see that linked session's answer.",
@@ -3107,6 +3144,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                             linkedFrom: { id: Number(source) },
                             ...(worktree === undefined ? {} : { worktree }),
                         };
+                        await inheritSharing(tx, source, child.id);
                         receipt.conversationId = Number(child.id);
                         receipt.by = user.id;
 
@@ -3157,8 +3195,9 @@ export class LinkedSessions implements LinkedSessionsApi {
     /** Claim the tool call before asking. The durable claim prevents replay; it grants nothing. */
     async approveSend(
         { to, command, message }: { to: string; command: string; message: string },
-        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        api: ApprovalCall & { parent?: ApprovalCall },
         context: Context,
+        provider?: ExtensionWeb,
     ): Promise<boolean> {
         const lead = api.conversationId;
         const {
@@ -3178,6 +3217,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             );
         }
 
+        this.#requireDelivery(lead, worker);
         const claimed = await this.#claim(lead, token, worker, user, { approvalRequested: true });
 
         if (!claimed.fresh) {
@@ -3195,6 +3235,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                 address: to,
                 command,
                 purpose: message,
+                provider,
                 requestId: requestFor(user.id, token),
             },
             api,
@@ -3313,6 +3354,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                 )) !== undefined;
 
             if (!alreadySent) {
+                this.#requireDelivery(source, id);
                 await this.#maySend(source, user);
                 await app.requireDriver(id, user);
                 app.spend.check(user, id);
@@ -3763,7 +3805,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             autoCleanup.scheduleCompletionRelease(id, handoffToken);
         }
 
-        app.endClaudeCode(Number(id));
+        app.events.emit("session.accepted", { conversationId: Number(id) });
 
         if (changed && result.delayHours !== undefined) {
             await app.collab.activity(
@@ -4008,7 +4050,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         ended?: "done" | "failed" | { stopped: string },
         outcomeLabel?: string,
         note?: string,
-        fast?: { skipExistingCheck?: boolean; replyTo?: string },
+        fast?: { skipExistingCheck?: boolean; replyTo?: string; settledInputs?: SubmissionId[] },
     ): Promise<void> {
         const app = this.#app;
 
@@ -4028,6 +4070,10 @@ export class LinkedSessions implements LinkedSessionsApi {
             if (existing !== undefined) {
                 return;
             }
+        }
+
+        if (actor === undefined) {
+            this.#requireDelivery(source, target);
         }
 
         // A run-end report is the source's output, not its work: only the target's checks apply, so a worker in plan
@@ -4120,23 +4166,43 @@ export class LinkedSessions implements LinkedSessionsApi {
                 () => {
                     const current = this.#person(source, actor?.current().id ?? user.id);
 
+                    // Commands checks again before and after admit in the transaction, with or without turn notes.
+                    // A person's own extension start uses its separate admission lease.
+                    if (actor === undefined) {
+                        this.#requireDelivery(source, target);
+                    }
+
                     if (ended === undefined) {
                         app.spend.check(current, source);
                     }
                 },
-                actor === undefined
-                    ? async (tx) => {
-                          if (ended === undefined) {
-                              await this.#requireAgentTurn(source, user, tx);
-                          }
+                async (tx) => {
+                    if (actor === undefined) {
+                        if (ended === undefined) {
+                            await this.#requireAgentTurn(source, user, tx);
+                        }
 
-                          await app.requireDriver(target, user, tx);
+                        await app.requireDriver(target, user, tx);
 
-                          if (typeof record === "object") {
-                              await record.check(tx);
-                          }
-                      }
-                    : undefined,
+                        if (typeof record === "object") {
+                            await record.check(tx);
+                        }
+                    }
+
+                    await noteLinkedInput(
+                        app,
+                        tx,
+                        source,
+                        target,
+                        user.id,
+                        requestFor(user.id, token),
+                        actor
+                            ? "human"
+                            : ended === undefined
+                              ? "current"
+                              : (fast?.settledInputs ?? []),
+                    );
+                },
             );
             app.widgetLive.handoff(
                 source,

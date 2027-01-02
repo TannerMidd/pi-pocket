@@ -1,0 +1,23 @@
+{
+    "name": "@orchard/table",
+    "version": "1.0.0",
+    "type": "module",
+    "files": [
+        "fruit-table.ts",
+        "fruit-table.js",
+        "contract.d.ts"
+    ],
+    "exports": {
+        "./contract": {
+            "types": "./contract.d.ts"
+        }
+    },
+    "piPocket": {
+        "module": "fruit-table",
+        "api": 2,
+        "contract": {
+            "capability": "fruit-table",
+            "version": "1.0.0"
+        }
+    }
+}

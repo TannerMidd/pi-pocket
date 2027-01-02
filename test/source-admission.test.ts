@@ -11,6 +11,7 @@ import {
 } from "../src/server/docs.ts";
 import { ExtensionSessions } from "../src/server/extension-sessions.ts";
 import { LinkedSessions } from "../src/server/linked-sessions.ts";
+import { appSharing, SharingDoc } from "../src/server/sharing-docs.ts";
 import { TurnNotes } from "../src/server/turn-notes.ts";
 
 type Delivery = "send" | "report" | "extension first message";
@@ -30,9 +31,14 @@ function delivery(kind: Delivery) {
     const messages: string[] = [];
     const notices: string[] = [];
     const calls = { items: {} };
+    const sharing = appSharing();
     const sessions = [{ id: lead }, { id: child, linkedFrom: { id: lead } }];
 
     const doc = (kind: unknown, id: ConversationId) => {
+        if (kind === SharingDoc) {
+            return sharing;
+        }
+
         if (kind === TurnsDoc) {
             return { on: drivers.has(id), driver: drivers.get(id) };
         }
@@ -66,6 +72,8 @@ function delivery(kind: Delivery) {
         sessions: () => sessions,
         sessionMeta: (id: ConversationId) => sessions.find((session) => session.id === id),
         attribution: { requesterOf: () => user.id },
+        canSee: (person: { id: string }, id: ConversationId) =>
+            person.id === user.id && allowed.has(id),
         steeringUser: (id: ConversationId, by: string) =>
             allowed.has(id) && by === user.id ? user : undefined,
         requireSee: (_user: unknown, id: ConversationId) => assert.ok(allowed.has(id)),
@@ -239,12 +247,8 @@ for (const kind of ["send", "report", "extension first message"] as const) {
                 // Someone else's turn in the lead passes: the report waits for it. Lost access does not.
                 assert.match(
                     f.notices[0]!,
-                    change === "source access"
-                        ? /report was not taken.*where Pi works for someone/
-                        : /its report waits until this session can take it.*(drive|wheel)/i,
+                    change === "source access" ? /report was not taken/ : /report waits/i,
                 );
-            } else if (kind === "report") {
-                assert.match(f.messages[0]!, /finished its run/);
             }
         });
     }

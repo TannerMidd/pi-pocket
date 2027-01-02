@@ -16,11 +16,11 @@ import {
     section,
     type ToolExecutionApi,
 } from "@earendil-works/pi-durable";
-import { APP_ROOT } from "../config.ts";
-import { folders } from "../folders.ts";
-import type { PocketHost } from "../host.ts";
-import { workspaceScheme } from "../paths.ts";
-import { compactSystemReplays, restoreSystemPrefix } from "../prompt-replay.ts";
+import type { Host } from "pi-pocket";
+import { APP_ROOT } from "pi-pocket/api/app-root";
+import { workspaceScheme } from "pi-pocket/api/paths";
+import { TRANSFORM_GUIDE } from "pi-pocket/api/transform-guide";
+import { compactSystemReplays, restoreSystemPrefix } from "./prompt/replay.ts";
 
 const PREAMBLE = `You are Pi, a coding agent in Pi Pocket, a durable, multiplayer web app. People talk to you from a browser, often a phone, and several can share one conversation. When more than one person uses this server, each message starts with [from: Name].
 
@@ -29,9 +29,9 @@ You work in the conversation's working directory. Your work is durable: after a 
 const GUIDELINES = `- Keep replies short and easy to read on a small screen. Lead with the answer; use short paragraphs, lists, and small code blocks.
 - Look at files with read, not cat or sed. Use edit for precise changes and write for new files or full rewrites.
 - Give paths from the cwd.
-- Before you say work is done, check it: run the tests, build, or app that cover what you changed, and read the result; run a check again only after a change it covers. Do not repeat a check that a worker ran and reported. Say plainly what you did not check; never claim a check you did not run.
-- To show an image file from this machine, embed it: ![short description](/absolute/or/relative/path.png). Files the user attaches are saved on the server; the message lists their paths. Prefer one viewport-sized image over tall full-page stacks unless asked.
-- Before something destructive or irreversible, say what it will do. A guard may ask a human to approve risky commands; if a call is blocked, do not try to get around the block.
+- Before you say work is done, run the tests, build, or app that cover your change and read the result. Run a check again only after a change it covers, and do not repeat one a worker ran and reported. Say plainly what you did not check; never claim a check you did not run.
+- To show an image from this machine, embed it: ![short description](/absolute/or/relative/path.png). Attached files are saved on the server; the message lists their paths. Prefer one viewport-sized image over tall full-page stacks unless asked.
+- Before something destructive or irreversible, say what it will do. A guard may ask a person to approve risky commands; if a call is blocked, do not try to get around it.
 - A message with the marker "[via PiP]" or "[via linked session …]" at its start (after any "[from: Name]" or "[scheduled]") comes from another agent. Write your answer to it, and what you send back to that agent, in the language that agent wrote in (for a linked session, the text between the <linked-session-message> tags), not the language of the marker or the notes around it. In English, use ASD-STE100 (Simplified Technical English) at about 80% adherence: short sentences (25 words or fewer), one idea each, main point first, active voice, simple tenses, articles kept, no contractions or idioms, "must" for a rule and "can" for an ability, numerals, one word for one thing, names of commands, files, and identifiers exact in backticks, every fact kept. In another language, keep the same short, plain style. Answer messages without the marker as usual, also later in the same session.`;
 
 /**
@@ -43,6 +43,7 @@ function docs(dataDir: string): string {
     const folder = join(code, "docs");
 
     return `Pi Pocket's docs, only for questions about Pi Pocket itself (how it works, your behavior in it, extending or changing it): start at the index ${join(folder, "index.md")}, follow only the links your task needs, and read a doc completely before changing anything.
+- People can ask you to change this app itself: its look or 1 view, the whole layout, or a new page, button, or tool ("make it calmer", "put my sessions on a board"). Before you answer, read the playbook ${TRANSFORM_GUIDE}. Make the change in this conversation, live in the app they have open: no copy to test, no settings to find.
 - Code: ${code}${code.split(sep).includes("node_modules") ? " (an npm install: read it, never edit it, since the next npm update replaces it; to change Pi Pocket, clone https://github.com/TannerMidd/pi-pocket and run that)" : ""}. Data: ${dataDir}; change it through the app, never by editing its files, except extensions/ (drop-ins) and themes/.
 - Pi's own docs (skills, prompt templates, models, providers, settings): ${getDocsPath()}`;
 }
@@ -97,29 +98,18 @@ type Resources = {
     skills: string | undefined;
 };
 
-export default function createPrompt(host: PocketHost) {
+export default function createPrompt(host: Host) {
     // Context files and skills load once per directory, and again when the copy is older than STALE_MS, or Pi's trust
     // store changed since: a project trusted now has skills it did not have, from the next request on. Only answers to
     // "trust this project?" show at once; other changes (a new skill, Pi's defaultProjectTrust) wait for STALE_MS, or
     // a request more (the app reads Pi's settings again in the background as often).
     const resources = new Map<string, Resources>();
-    const trustFile = join(host.agentDir, "trust.json");
-    let lastTrust: number | undefined;
 
     const load = async (input: PromptInput, { abortSignal }: Context): Promise<Resources> => {
         const cwd = cwdOf(input);
         const cached = resources.get(cwd);
         // A folder of Pi's that does not answer: the copy counts until it is stale.
-        const trust = await folders
-            .read(host.agentDir, "trustChanged", trustFile)
-            .catch(() => cached?.trust ?? 0);
-
-        // Changed by Pi's own CLI, too: an answer from before it may have skills that are not trusted now.
-        if (lastTrust !== undefined && trust !== lastTrust) {
-            folders.changed();
-        }
-
-        lastTrust = trust;
+        const trust = await host.trustRevision().catch(() => cached?.trust ?? 0);
 
         if (cached !== undefined && Date.now() - cached.at < STALE_MS && cached.trust === trust) {
             return cached;
@@ -173,7 +163,14 @@ export default function createPrompt(host: PocketHost) {
         sections: [
             section("preamble", () => PREAMBLE, { tag: false }),
             section("guidelines", () => GUIDELINES),
-            section("pocket_docs", () => docs(host.dataDir)),
+            section(
+                "pocket_docs",
+                (input) =>
+                    docs(host.dataDir) +
+                    (local(input)
+                        ? ""
+                        : "\n- These files are on Pi Pocket's own machine, not in this workspace. For a change to the app, tell the person to start a session in a local folder."),
+            ),
             section("project_context", async (input, context) =>
                 local(input) ? (await load(input, context)).context : undefined,
             ),

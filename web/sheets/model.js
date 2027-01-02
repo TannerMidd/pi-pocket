@@ -1,7 +1,20 @@
 // The model picker: a menu over the model chip, searchable once there are many models; and the same menu for the model
 // and thinking level new sessions start with.
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { actions, api, attempt, closeSheet, openSheet, store } from "../store.js";
+import {
+    actions,
+    api,
+    attempt,
+    canSteer,
+    closeSheet,
+    openSheet,
+    scoped,
+    store,
+    uid,
+    worktreeReleasedOf,
+} from "../store.js";
+import { listRow, moveInBody, replaces, sheetBody } from "../screen-view.js";
+import { rowNames } from "../screens.js";
 import { favoriteModels, setModelFavorite } from "../model-favorites.js";
 import { openUsage, serverNow, sessionUsage, UsageMeter } from "./usage.js";
 import { summary, USAGE_ICONS, usedShare } from "../usage.js";
@@ -12,6 +25,7 @@ import {
     Icon,
     MODEL_SEARCH_AT,
     popAnchor,
+    ResetView,
     scrimPress,
     SheetInfo,
     Spinner,
@@ -115,6 +129,8 @@ function UsageRow() {
 export function ModelPicker() {
     const info = useContext(SheetInfo);
     const { models, server, me, sheet } = store.state;
+    const [opening] = useState(() => sheet);
+    const ids = useRef(new WeakMap());
     const [pipId] = useState(() => store.state.sheet?.pipId);
     const [fromBoard] = useState(() => store.state.sheet?.pipBoard === true);
     const view =
@@ -233,7 +249,7 @@ export function ModelPicker() {
         void request.finally(() => box.current && setSaving(null));
     };
 
-    const pick = (model) => {
+    const pick = (model, thinkingLevel) => {
         if (locked || busy) {
             return;
         }
@@ -251,7 +267,7 @@ export function ModelPicker() {
             return;
         }
 
-        if (isCurrent(model)) {
+        if (isCurrent(model) && (thinkingLevel === undefined || thinkingLevel === level)) {
             closeSheet();
 
             return;
@@ -260,7 +276,10 @@ export function ModelPicker() {
         save(
             spec,
             attempt(async () => {
-                await configure({ model: { provider: model.provider, modelId: model.id } });
+                await configure({
+                    model: { provider: model.provider, modelId: model.id },
+                    thinkingLevel,
+                });
 
                 if (store.state.sheet === sheet) {
                     closeSheet();
@@ -284,6 +303,12 @@ export function ModelPicker() {
     // Arrows and Enter move through the models, and Tab switches scoped and all, from the search box or the picker
     // itself, not from its other buttons: there Tab and Shift+Tab move the focus as anywhere else.
     const onKeyDown = (event) => {
+        if (replacement) {
+            moveInBody(event, list.current, search.current);
+
+            return;
+        }
+
         if (
             event.isComposing ||
             event.keyCode === 229 ||
@@ -325,6 +350,242 @@ export function ModelPicker() {
             event.preventDefault();
             pick(shown[active]);
         }
+    };
+
+    const toggleFavorite = (model) => {
+        const starred = isFavorite(model);
+
+        if (favoritesOnly && starred && favorites.size <= 1) {
+            setFavoritesOnly(false);
+        }
+
+        setModelFavorite(`${model.provider}/${model.id}`, !starred);
+    };
+
+    const publicId = (model) => {
+        if (!ids.current.has(model)) {
+            ids.current.set(model, uid());
+        }
+
+        return ids.current.get(model);
+    };
+
+    const row = (model, index) => {
+        const spec = `${model.provider}/${model.id}`;
+        const starred = isFavorite(model);
+        const pending = saving === spec;
+
+        return listRow(
+            publicId(model),
+            html`<div class="model-row-wrap" key=${spec}>
+                <button
+                    class=${`pop-menu-row ${index === active ? "on" : ""} ${isCurrent(model) ? "current" : ""}`}
+                    id=${optionId(model)}
+                    role="option"
+                    aria-busy=${pending}
+                    aria-posinset=${index + 1}
+                    aria-setsize=${shown.length}
+                    aria-selected=${isCurrent(model)}
+                    disabled=${locked || busy}
+                    title=${`${spec} · ${formatTokens(model.contextWindow)} context${model.images ? " · images" : ""}`}
+                    onMouseMove=${() => index !== active && setPicked(index)}
+                    onClick=${() => pick(model)}
+                >
+                    <span class="pop-menu-row-text">
+                        <span class="pop-menu-row-name">${model.name}</span>
+                        <span class="pop-menu-row-sub">
+                            ${model.provider}${!forDefault && isDefault(model) ? " · default" : ""}${model.signIn ? " · needs sign-in" : ""}
+                        </span>
+                    </span>
+                    ${pending ? html`<${Spinner} label="Saving" />` : isCurrent(model) && html`<${Icon} name="check" size=${14} />`}
+                </button>
+                <button
+                    type="button"
+                    class="icon-button model-favorite model-row-star"
+                    aria-label=${starred ? `Unstar ${model.name}` : `Star ${model.name}`}
+                    aria-pressed=${starred}
+                    title=${starred ? "Remove from favorites" : "Add to favorites"}
+                    onMouseDown=${(event) => event.preventDefault()}
+                    onClick=${(event) => {
+                        event.stopPropagation();
+
+                        toggleFavorite(model);
+                    }}
+                >
+                    <${Icon} name="star" size=${14} />
+                </button>
+            </div>`,
+        );
+    };
+
+    const replacement =
+        !forDefault && pipId === undefined && sheet === opening && replaces("model");
+    const controls = html`
+            ${
+                searchable &&
+                html`<label class="search pop-menu-search">
+                    <${Icon} name="search" size=${15} />
+                    <input
+                        ref=${search}
+                        placeholder="Search models"
+                        aria-label="Search models"
+                        autocapitalize="off"
+                        autocomplete="off"
+                        spellcheck="false"
+                        role="combobox"
+                        aria-expanded="true"
+                        aria-autocomplete="list"
+                        aria-controls="model-options"
+                        aria-activedescendant=${replacement ? undefined : highlighted}
+                        aria-keyshortcuts=${scopedModels.length > 0 ? "Tab" : undefined}
+                        value=${query}
+                        onInput=${(event) => {
+                            setQuery(event.currentTarget.value);
+                            setPicked(0);
+                        }}
+                    />
+                </label>`
+            }
+            ${
+                favorites.size > 0 &&
+                models.length > 0 &&
+                html`<div class="segmented model-filters" role="group" aria-label="Filter models">
+                    <button
+                        class=${favoritesOnly ? "" : "on"}
+                        aria-pressed=${!favoritesOnly}
+                        onClick=${() => {
+                            setFavoritesOnly(false);
+                            setPicked(0);
+                        }}
+                    >
+                        All models
+                    </button>
+                    <button
+                        class=${favoritesOnly ? "on" : ""}
+                        aria-pressed=${favoritesOnly}
+                        onClick=${() => {
+                            setFavoritesOnly(true);
+                            setPicked(0);
+                        }}
+                    >
+                        <${Icon} name="star" size=${14} /> Favorites
+                    </button>
+                </div>`
+            }
+    `;
+
+    // The public model IDs belong to visible rows of this opening, never to a server command.
+    // Provider credentials and account controls do not cross this boundary.
+    const describe = () => {
+        const byId = new Map();
+        const parts = {};
+        const rows = shown.map((model, index) => {
+            const id = publicId(model);
+
+            byId.set(id, model);
+            parts[`model:${id}`] = () => row(model, index);
+
+            return Object.freeze({
+                id,
+                position: index + 1,
+                current: isCurrent(model),
+                favorite: isFavorite(model),
+                levels: Object.freeze([...(model.levels ?? [])]),
+            });
+        });
+
+        const allowed = (id) => {
+            const now = store.state;
+            const { turns, conversation } = now.view;
+            const model = byId.get(id);
+
+            if (
+                !model ||
+                model.signIn ||
+                busy ||
+                !me ||
+                now.me?.role !== me.role ||
+                !canSteer() ||
+                scoped() ||
+                now.models !== models ||
+                now.missing ||
+                conversation?.id !== now.conversationId ||
+                !conversation ||
+                (turns?.on && turns.driver !== now.me.id) ||
+                now.view.workspaceUnavailable != null ||
+                worktreeReleasedOf(now.conversationId) ||
+                now.sheet !== opening
+            ) {
+                return;
+            }
+
+            return model;
+        };
+
+        return {
+            model: { models: Object.freeze(rows), activeId: rows[active]?.id ?? null },
+            replace: () => ({
+                model: {
+                    query,
+                    busy,
+                    favoritesOnly,
+                    all: showAll || !scopedModels.length,
+                    thinking: level ?? "off",
+                },
+                row: ({ id }, index) => {
+                    const model = shown[index];
+
+                    return {
+                        name: model.name,
+                        provider: model.provider,
+                        context: model.contextWindow ?? 0,
+                        images: Boolean(model.images),
+                        scoped: Boolean(model.scoped),
+                        usable: Boolean(allowed(id)),
+                    };
+                },
+                parts: {
+                    Search: () =>
+                        html`<div style="display:contents" data-search-tools>${controls}</div>`,
+                },
+                actions: {
+                    input(value) {
+                        setQuery(value);
+                        setPicked(0);
+                    },
+                    filter(value) {
+                        if (value === "favorites" || value === "any") {
+                            setFavoritesOnly(value === "favorites");
+                        } else if (value === "all" || value === "scoped") {
+                            setShowAll(value === "all");
+                        } else {
+                            return;
+                        }
+
+                        setPicked(0);
+                    },
+                },
+            }),
+            parts,
+            required: Object.keys(parts),
+            name: rowNames(shown.map((model) => [publicId(model), model.name, model.provider])),
+            actions: {
+                choose(id, thinking) {
+                    const model = allowed(id);
+
+                    if (model && (thinking === undefined || model.levels?.includes(thinking))) {
+                        pick(model, thinking);
+                    }
+                },
+                toggleFavorite(id) {
+                    const model = allowed(id);
+
+                    if (model) {
+                        toggleFavorite(model);
+                    }
+                },
+            },
+        };
     };
 
     return html`<div
@@ -390,57 +651,7 @@ export function ModelPicker() {
                 </button>
             </header>
             ${pipId === undefined && !forDefault && html`<${UsageRow} />`}
-            ${
-                searchable &&
-                html`<label class="search pop-menu-search">
-                    <${Icon} name="search" size=${15} />
-                    <input
-                        ref=${search}
-                        placeholder="Search models"
-                        aria-label="Search models"
-                        autocapitalize="off"
-                        autocomplete="off"
-                        spellcheck="false"
-                        role="combobox"
-                        aria-expanded="true"
-                        aria-autocomplete="list"
-                        aria-controls="model-options"
-                        aria-activedescendant=${highlighted}
-                        aria-keyshortcuts=${scopedModels.length > 0 ? "Tab" : undefined}
-                        value=${query}
-                        onInput=${(event) => {
-                            setQuery(event.currentTarget.value);
-                            setPicked(0);
-                        }}
-                    />
-                </label>`
-            }
-            ${
-                favorites.size > 0 &&
-                models.length > 0 &&
-                html`<div class="segmented model-filters" role="group" aria-label="Filter models">
-                    <button
-                        class=${favoritesOnly ? "" : "on"}
-                        aria-pressed=${!favoritesOnly}
-                        onClick=${() => {
-                            setFavoritesOnly(false);
-                            setPicked(0);
-                        }}
-                    >
-                        All models
-                    </button>
-                    <button
-                        class=${favoritesOnly ? "on" : ""}
-                        aria-pressed=${favoritesOnly}
-                        onClick=${() => {
-                            setFavoritesOnly(true);
-                            setPicked(0);
-                        }}
-                    >
-                        <${Icon} name="star" size=${14} /> Favorites
-                    </button>
-                </div>`
-            }
+            ${!replacement && controls}
             ${
                 locked &&
                 html`<div class="pop-menu-note muted small model-locked" role="status">
@@ -454,7 +665,7 @@ export function ModelPicker() {
                 role="listbox"
                 aria-label="Models"
                 tabindex="-1"
-                aria-activedescendant=${highlighted}
+                aria-activedescendant=${replacement ? undefined : highlighted}
             >
                 ${
                     models.length === 0 &&
@@ -463,6 +674,7 @@ export function ModelPicker() {
                     </p>`
                 }
                 ${
+                    !replacement &&
                     models.length > 0 &&
                     shown.length === 0 &&
                     html`<div class="muted pop-menu-note model-empty">
@@ -484,55 +696,19 @@ export function ModelPicker() {
                         }
                     </div>`
                 }
-                ${shown.map((model, index) => {
-                    const spec = `${model.provider}/${model.id}`;
-                    const starred = isFavorite(model);
-                    const pending = saving === spec;
-
-                    return html`<div class="model-row-wrap" key=${spec}>
-                        <button
-                            class=${`pop-menu-row ${index === active ? "on" : ""} ${isCurrent(model) ? "current" : ""}`}
-                            id=${optionId(model)}
-                            role="option"
-                            aria-busy=${pending}
-                            aria-posinset=${index + 1}
-                            aria-setsize=${shown.length}
-                            aria-selected=${isCurrent(model)}
-                            disabled=${locked || busy}
-                            title=${`${spec} · ${formatTokens(model.contextWindow)} context${model.images ? " · images" : ""}`}
-                            onMouseMove=${() => index !== active && setPicked(index)}
-                            onClick=${() => pick(model)}
-                        >
-                            <span class="pop-menu-row-text">
-                                <span class="pop-menu-row-name">${model.name}</span>
-                                <span class="pop-menu-row-sub">
-                                    ${model.provider}${!forDefault && isDefault(model) ? " · default" : ""}${model.signIn ? " · needs sign-in" : ""}
-                                </span>
-                            </span>
-                            ${pending ? html`<${Spinner} label="Saving" />` : isCurrent(model) && html`<${Icon} name="check" size=${14} />`}
-                        </button>
-                        <button
-                            type="button"
-                            class="icon-button model-favorite model-row-star"
-                            aria-label=${starred ? `Unstar ${model.name}` : `Star ${model.name}`}
-                            aria-pressed=${starred}
-                            title=${starred ? "Remove from favorites" : "Add to favorites"}
-                            onMouseDown=${(event) => event.preventDefault()}
-                            onClick=${(event) => {
-                                event.stopPropagation();
-
-                                if (favoritesOnly && starred && favorites.size <= 1) {
-                                    setFavoritesOnly(false);
-                                }
-
-                                setModelFavorite(spec, !starred);
-                            }}
-                        >
-                            <${Icon} name="star" size=${14} />
-                        </button>
-                    </div>`;
-                })}
+                ${
+                    !forDefault && pipId === undefined && sheet === opening
+                        ? sheetBody(
+                              sheet,
+                              "Model",
+                              closeSheet,
+                              replacement ? [controls, shown.map(row)] : shown.map(row),
+                              describe,
+                          )
+                        : shown.map(row)
+                }
             </div>
+            ${!forDefault && pipId === undefined && html`<${ResetView} type="model" />`}
             ${
                 reasoning &&
                 html`<div class="pop-menu-foot">

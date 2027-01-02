@@ -1,12 +1,13 @@
-// The transcript's other rows: the actions under Pi's answers (the app's own items of the `reply` slot), a turn that
-// failed and how to recover, dividers, the cards of extensions' commands and of `!` commands (also those still running),
-// and `EntryView`, which draws a stored entry that is not Pi's answer.
+// The transcript's other rows: Pi's answers, as the facts and controls that their view gets (the app's own items of the
+// `reply` slot), a turn that failed and how to recover, dividers, the cards of extensions' commands and of `!` commands
+// (also those still running), and `EntryView`, which draws a stored entry that is not Pi's answer.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
 import { jumpToHistoricalEntry } from "./chat.js";
 import { resendable } from "./entry-presentation.js";
+import { setSummaryOpen, summaryOpen } from "./open-summaries.js";
 import { fromServer } from "./seen.js";
-import { defineItem, slotItems } from "./slots.js";
+import { defineItem, layoutItems, slotItems } from "./slots.js";
 import { actions, attempt, canSteer, collab, discuss, notify, openSheet, store } from "./store.js";
 import { says } from "./turns.js";
 import {
@@ -20,7 +21,9 @@ import {
     usePresence,
     writtenText,
 } from "./ui.js";
-import { clock, settledFor } from "./transcript-shared.js";
+import { clock, inSession, openTranscriptEntry } from "./transcript-shared.js";
+import { runText } from "./transcript-views.js";
+import { renderDefault, renderView } from "./views.js";
 import { UserEntry } from "./transcript-messages.js";
 import { openWidget } from "./widget-target.js";
 
@@ -272,71 +275,6 @@ defineItem("reply", {
         </button>`,
 });
 
-/** Under Pi's answers: the message time, reactions, and ways to talk about it with the people here. */
-function AnswerActions({ entry, latest }) {
-    const { view, me, users } = store.state;
-    // Do not install a presence timer or Back layer on every old reply. Null means never opened.
-    const [picking, setPicking] = useState(null);
-    const reactionButton = useRef(null);
-    const reactions = Object.entries(view.reactions?.[entry.id] ?? {});
-    const pinned = (view.pins ?? []).some((pin) => pin.entryId === entry.id);
-    const text = replyText(entry);
-    const names = (ids) =>
-        ids
-            .map((id) =>
-                id === me?.id ? "you" : (users.find((user) => user.id === id)?.name ?? "someone"),
-            )
-            .join(", ");
-
-    const react = (emoji, fromPicker) => {
-        if (fromPicker?.detail === 0) {
-            reactionButton.current.focus({ preventScroll: true });
-        }
-
-        setPicking(false);
-        attempt(() => actions.react(entry.id, emoji));
-    };
-
-    const items = slotItems("reply", {
-        entry,
-        text,
-        pinned,
-        picking,
-        setPicking,
-        react,
-        reactionButton,
-    });
-
-    return html`<div
-        class=${`answer-actions ${latest ? "latest" : ""} ${picking ? "picking" : ""}`}
-        role="group"
-        aria-label="Answer actions"
-        data-part="reply-actions"
-    >
-        ${
-            reactions.length > 0 &&
-            html`<div class="answer-reactions">
-                ${reactions.map(([emoji, ids]) => {
-                    const mine = ids.includes(me?.id);
-                    const label = `${emoji} ${names(ids)}`;
-
-                    return html`<button
-                        key=${emoji}
-                        class=${`reaction ${mine ? "mine" : ""}`}
-                        title=${label}
-                        aria-label=${label}
-                        aria-pressed=${mine}
-                        onClick=${() => react(emoji)}
-                    >
-                        ${emoji} <span>${ids.length}</span>
-                    </button>`;
-                })}
-            </div>`
-        }
-        ${items.map(({ node }) => node)}
-    </div>`;
-}
-
 const CONTEXT_ERROR =
     /context|token limit|too long|maximum context|max_tokens|prompt is too long|exceeds.*limit/i;
 const AUTH_ERROR =
@@ -447,10 +385,8 @@ export function TurnRecovery({ kind, errorText = "" }) {
     </div>`;
 }
 
-/** How one of Pi's answers ended, under its last words: a failed request, a stop, or the answer's actions. */
-function AnswerEnd({ entry, latest = false, busy = false }) {
-    // A final answer (not a step between tool calls) with something to say gets reactions and the discuss row.
-    const answer = collab() && entry.stopReason !== "toolUse" && entry.blocks.some(says);
+/** How one of Pi's answers ended, whatever draws it: a failed request or a stop, and what a person can do about it. */
+export function AnswerEnd({ entry, latest, busy }) {
     const errorText = entry.error || "The model request failed.";
 
     return html`${
@@ -467,50 +403,139 @@ function AnswerEnd({ entry, latest = false, busy = false }) {
             <span class="muted small">Stopped.</span>
             ${latest && !busy && html`<${TurnRecovery} kind="stopped" />`}
         </div>`
-    }
-    ${answer && html`<${AnswerActions} entry=${entry} latest=${latest} />`}`;
+    }`;
 }
 
-/** A run of Pi's words: plain prose, and how the answer ended when they are its last. */
-export function Reply({ item, conversationId, latest = false, busy = false }) {
-    const fresh = settledFor !== null && settledFor === conversationId;
+const NO_ITEMS = Object.freeze([]);
+
+/**
+ * A run of Pi's words inside its row: the view that this person chose for turns, or the installed one. It gets the
+ * blocks, the reactions, and the actions under a finished answer in the person's order, each as a control of its own.
+ * A failure or a stop, and the way on from it, show under any view.
+ */
+export function Answer({
+    item,
+    conversationId,
+    latest = false,
+    busy = false,
+    separateEnd = false,
+}) {
+    const { view, me, users, server } = store.state;
     const { entry, blocks } = item;
-    const root = useRef(null);
-    const count = useRef(0);
+    // Do not install a presence timer or Back layer on every old reply. Null means never opened.
+    const [picking, setPicking] = useState(null);
+    const reactionButton = useRef(null);
+    const ended = entry.stopReason === "error" || entry.stopReason === "aborted";
+    // A final answer (not a step between tool calls) with something to say gets reactions and the discuss row.
+    const finished =
+        item.end && collab() && entry.stopReason !== "toolUse" && entry.blocks.some(says);
+    const given = finished ? (view.reactions?.[entry.id] ?? {}) : {};
+    const names = (ids) =>
+        ids
+            .map((id) =>
+                id === me?.id ? "you" : (users.find((user) => user.id === id)?.name ?? "someone"),
+            )
+            .join(", ");
 
-    // The same Markdown root carries a growing block through completion. Its words
-    // arrive at full speed. Only a new block or the actions below it can enter.
-    useLayoutEffect(() => {
-        const { children } = root.current;
-
-        if (fresh) {
-            for (let i = count.current; i < children.length; i++) {
-                if (children[i].matches(".md, .answer-actions")) {
-                    children[i].toggleAttribute("data-reply-arrive", true);
-                }
-            }
+    const react = (emoji, fromPicker) => {
+        if (fromPicker?.detail === 0) {
+            reactionButton.current.focus({ preventScroll: true });
         }
 
-        count.current = children.length;
-    }, [blocks.length, item.end]);
+        setPicking(false);
+        attempt(() => actions.react(entry.id, emoji));
+    };
 
-    return html`<div
-        ref=${root}
-        class="reply"
-        data-part="reply"
-        id=${item.anchor ? `entry-${entry.id}` : undefined}
-    >
-        ${blocks.map(({ block, growing }, index) => {
-            // The block still growing changes on every update: caching each version would only push out finished ones.
-            return html`<${Markdown}
-                key=${index}
-                text=${block.text}
-                class=${growing ? "streaming" : ""}
-                cache=${!growing}
-            />`;
-        })}
-        ${item.end && html`<${AnswerEnd} entry=${entry} latest=${latest} busy=${busy} />`}
-    </div>`;
+    const context = finished && {
+        entry,
+        text: replyText(entry),
+        pinned: (view.pins ?? []).some((pin) => pin.entryId === entry.id),
+        picking,
+        setPicking,
+        react,
+        reactionButton,
+    };
+    const items = finished ? slotItems("reply", context) : NO_ITEMS;
+    const reactions = Object.freeze(
+        Object.entries(given).map(([emoji, ids]) =>
+            Object.freeze({
+                emoji,
+                count: ids.length,
+                mine: ids.includes(me?.id),
+                label: `${emoji} ${names(ids)}`,
+            }),
+        ),
+    );
+
+    const describe =
+        (part = null) =>
+        () => {
+            // Under a failure or a stop, the actions come after what the app says of it, so not in the view.
+            const under = finished && (!ended || part === "End");
+
+            return {
+                model: {
+                    conversationId,
+                    key: item.key,
+                    id: entry.id == null ? null : String(entry.id),
+                    part: part === "End" ? "Actions" : part,
+                    text: runText(blocks),
+                    blocks: Object.freeze(
+                        blocks.map(({ block, growing }, index) =>
+                            Object.freeze({ key: String(index), text: block.text, growing }),
+                        ),
+                    ),
+                    at: entry.at ?? null,
+                    streaming: entry.id == null,
+                    latest,
+                    end: item.end,
+                    items: under ? Object.freeze(items.map(({ id }) => id)) : NO_ITEMS,
+                    reactions: under ? reactions : NO_ITEMS,
+                    picking: Boolean(picking),
+                },
+                actions: {
+                    open: () => openTranscriptEntry(conversationId, entry.id),
+                    react: inSession(conversationId, (emoji) => {
+                        if (
+                            finished &&
+                            (Object.hasOwn(given, emoji) || server?.reactions?.includes(emoji))
+                        ) {
+                            react(emoji);
+                        }
+                    }),
+                },
+                parts: {
+                    ...Object.fromEntries(items.map(({ id, node }) => [id, () => node])),
+                    Text: () => renderDefault("turn", words, describe("Text")),
+                    Actions: () => under && renderDefault("turn", more, describe("Actions")),
+                },
+                exclusive: items.map(({ id }) => ["Actions", id]),
+            };
+        };
+
+    // Without a module: the words, and More, which leads to all that can be done with the answer.
+    const words = () => html`<${Markdown}
+        text=${runText(blocks)}
+        class=${entry.id == null ? "streaming" : ""}
+        cache=${entry.id != null}
+    />`;
+
+    const more = () => {
+        const fixed = layoutItems("reply").filter(({ item: each }) => each.fixed);
+
+        return (
+            finished &&
+            html`<div class="answer-actions" role="group" aria-label="Answer actions">
+                ${fixed.map(({ item: each }) => each.render(context))}
+            </div>`
+        );
+    };
+
+    return html`${
+        blocks.length > 0 && renderView("turn", () => [words(), !ended && more()], describe())
+    }
+    ${ended && item.end && !separateEnd && html`<${AnswerEnd} entry=${entry} latest=${latest} busy=${busy} />`}
+    ${finished && (ended || blocks.length === 0) && renderDefault("turn", more, describe("End"))}`;
 }
 
 /**
@@ -574,103 +599,98 @@ function unwrapSummary(summary) {
         : summary;
 }
 
+/** A session continued from Pi in the terminal, or a new context: a line between the messages. */
 function Divider({ entry }) {
-    const [open, setOpen] = useState(false);
-    const bodyRef = useRef(null);
-    const cited = useMemo(
-        () =>
-            entry.kind === "compaction"
-                ? linkCompactionCitations(unwrapSummary(entry.summary))
-                : { text: "", sources: [] },
-        [entry.kind, entry.summary],
-    );
-
-    useEffect(() => {
-        if (!open || cited.sources.length === 0 || !bodyRef.current) {
-            return;
-        }
-
-        for (const link of bodyRef.current.querySelectorAll('a[href^="#pocket-entry-"]')) {
-            link.removeAttribute("target");
-            link.removeAttribute("rel");
-            link.setAttribute("role", "button");
-        }
-    }, [open, cited.text, cited.sources.length]);
-
-    // A session continued from Pi in the terminal: what is above is Pi's, from that session's file.
     if (entry.kind === "fromPi") {
+        // What is above is Pi's, from that session's file.
         return html`<div class="divider" id=${`entry-${entry.id}`}>
             <span>Continued from Pi in the terminal</span>
             <div class="muted small mono">${entry.file}</div>
         </div>`;
     }
 
-    if (entry.kind === "reset") {
-        return html`<div class="divider" id=${`entry-${entry.id}`}>
-            <span>New context</span>
-            ${entry.text && html`<div class="divider-body"><${Markdown} text=${entry.text} /></div>`}
-        </div>`;
-    }
+    return html`<div class="divider" id=${`entry-${entry.id}`}>
+        <span>New context</span>
+        ${entry.text && html`<div class="divider-body"><${Markdown} text=${entry.text} /></div>`}
+    </div>`;
+}
 
-    const activateCitation = (event) => {
+/** A summary's words. Each message that it cites is a link to it. */
+function SummaryText({ cited, jump }) {
+    const root = useRef(null);
+
+    useEffect(() => {
+        for (const link of root.current.querySelectorAll('a[href^="#pocket-entry-"]')) {
+            link.removeAttribute("target");
+            link.removeAttribute("rel");
+            link.setAttribute("role", "button");
+        }
+    }, [cited.text]);
+
+    const activate = (event) => {
         const link = event.target?.closest?.('a[href^="#pocket-entry-"]');
 
-        if (!link) {
-            return;
+        if (link) {
+            event.preventDefault();
+            event.stopPropagation();
+            jump(Number(link.getAttribute("href").slice("#pocket-entry-".length)));
         }
+    };
 
-        event.preventDefault();
-        event.stopPropagation();
-        const id = Number(link.getAttribute("href").slice("#pocket-entry-".length));
+    return html`<div
+        ref=${root}
+        class="summary-text"
+        onClick=${activate}
+        onKeyDown=${(event) => event.key === " " && activate(event)}
+    >
+        <${Markdown} text=${cited.text} />
+    </div>`;
+}
 
-        if (Number.isInteger(id) && id > 0) {
+/**
+ * The summary that stands for earlier messages, with the messages it cites (`transcript-recall.ts` checks them). A view
+ * draws it (`core:context-summary`). It stays readable, and its citations work, with the feature off.
+ */
+function ContextSummary({ entry }) {
+    const [, redraw] = useState(0);
+    const open = summaryOpen(entry.id);
+    const cited = useMemo(
+        () => linkCompactionCitations(unwrapSummary(entry.summary)),
+        [entry.summary],
+    );
+    const { conversationId } = store.state;
+
+    const toggle = inSession(conversationId, () => {
+        setSummaryOpen(entry.id, !summaryOpen(entry.id));
+        redraw((count) => count + 1);
+    });
+
+    const jump = inSession(conversationId, (id) => {
+        if (cited.sources.some((source) => source.id === id)) {
             void jumpToHistoricalEntry(id);
         }
-    };
+    });
 
-    const onBodyKeyDown = (event) => {
-        if (event.key !== " ") {
-            return;
-        }
-
-        activateCitation(event);
-    };
-
-    return html`<div class="divider" id=${`entry-${entry.id}`}>
-        <button class="link" onClick=${() => setOpen(!open)}>
+    const Text = () => html`<${SummaryText} cited=${cited} jump=${jump} />`;
+    const plain = () => html`
+        <button class="link" aria-expanded=${open} onClick=${toggle}>
             Context compacted ${open ? "▾" : "▸"}
         </button>
-        ${
-            open &&
-            html`<div
-                class="divider-body"
-                ref=${bodyRef}
-                onClick=${activateCitation}
-                onKeyDown=${onBodyKeyDown}
-            >
-                <${Markdown} text=${cited.text} />
-                ${
-                    cited.sources.length > 0 &&
-                    html`<div class="evidence-footer">
-                        <div class="evidence-hint">
-                            Cited sources (${cited.sources.length}) — tap any e#id to jump to the original turn
-                        </div>
-                        <div class="recall-sources">
-                            ${cited.sources.map(
-                                ({ id, clipped }) => html`<button
-                                    type="button"
-                                    class="evidence-chip"
-                                    onClick=${() => void jumpToHistoricalEntry(id)}
-                                >
-                                    <span class="mono">e#${id}</span>
-                                    ${clipped && html`<span class="evidence-badge">clipped</span>`}
-                                </button>`,
-                            )}
-                        </div>
-                    </div>`
-                }
-            </div>`
-        }
+        ${open && html`<div class="divider-body">${Text()}</div>`}
+    `;
+
+    return html`<div class="divider" id=${`entry-${entry.id}`}>
+        ${renderView("core:context-summary", plain, () => ({
+            model: {
+                conversationId,
+                id: String(entry.id),
+                open,
+                sources: Object.freeze(cited.sources.map((source) => Object.freeze({ ...source }))),
+            },
+            actions: { toggle, jump },
+            parts: open ? { Text } : {},
+            required: open ? ["Text"] : [],
+        }))}
     </div>`;
 }
 
@@ -874,7 +894,11 @@ export function EntryView({ entry }) {
         return html`<${UserEntry} entry=${entry} view=${view} users=${users} />`;
     }
 
-    if (entry.kind === "compaction" || entry.kind === "reset" || entry.kind === "fromPi") {
+    if (entry.kind === "compaction") {
+        return html`<${ContextSummary} entry=${entry} />`;
+    }
+
+    if (entry.kind === "reset" || entry.kind === "fromPi") {
         return html`<${Divider} entry=${entry} />`;
     }
 

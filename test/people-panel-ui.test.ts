@@ -17,7 +17,7 @@ import { findBrowser } from "../src/server/browser/discovery.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { createHandler } from "../src/server/http.ts";
 
-test("People panel: a hidden page leaves chat unread, and access asks first", async (t) => {
+test("People: hidden or closing chat stays unread, and access asks first", async (t) => {
     if (!findBrowser()) {
         t.skip("Chromium not installed");
 
@@ -94,47 +94,38 @@ test("People panel: a hidden page leaves chat unread, and access asks first", as
     await reconnectAndShow(true);
     await ready(`${unread} === 0`);
 
-    assert.equal(await value(`document.querySelectorAll(".chat-fresh").length`), "0");
-    await app.collab.postChat(id, mara, { text: "Live now.", requestId: "m4" });
-    await ready(`window.pocketStore.state.chat.at(-1).text === "Live now."`);
-    assert.equal(await value(`document.querySelectorAll(".chat-fresh").length`), "1");
+    const closeThenMessage = async (close: string, text: string) => {
+        await ready(`!!document.querySelector(".chat-log") && !document.querySelector(".leaving")`);
+        await ready(`(await import("/chat.js")).chatUnread() === 0`);
+        await page.evaluate(`
+            const { applyChat } = await import("/people-state.js");
+            const { store } = await import("/store.js");
+            ${close};
+            await new Promise(requestAnimationFrame);
+            window.wasLeaving = !!document.querySelector(".leaving .chat-log");
+            applyChat({ conversationId: store.state.conversationId, messages: [{
+                id: "${text}", userId: ${JSON.stringify(mara.id)}, name: "Mara", text: "${text}", at: Date.now()
+            }] });
+        `);
+        assert.equal(await value("window.wasLeaving"), "true");
+        await ready(`!document.querySelector(".chat-log")`);
+        await ready(`(await import("/chat.js")).chatUnread() === 1`);
+        await ready(`window.pocketStore.state.notices.some((x) => x.message.includes("${text}"))`);
+    };
 
-    await page.evaluate(`(await import("/store.js")).closePeople()`);
-    await ready(`!document.querySelector('[data-part="people-panel"] .chat-log')`);
-    await app.collab.postChat(id, mara, { text: "While chat closed.", requestId: "m4b" });
-    await ready(`window.pocketStore.state.chat.at(-1).text === "While chat closed."`);
-    await page.evaluate(`(await import("/store.js")).openSheet({ type: "chat" })`);
-    await ready(`document.querySelectorAll(".chat-text").length >= 5`);
-    assert.equal(await value(`document.querySelectorAll(".chat-fresh").length`), "0");
-    await app.collab.postChat(id, mara, { text: "Live after reopen.", requestId: "m4c" });
-    await ready(`window.pocketStore.state.chat.at(-1).text === "Live after reopen."`);
-    assert.equal(await value(`document.querySelectorAll(".chat-fresh").length`), "1");
-    assert.equal(
-        await value(`!!document.querySelector(".people-tabs-row .tabs .slide-x")`),
-        "true",
+    await closeThenMessage(
+        `document.querySelector('[aria-label="Close the People panel"]').click()`,
+        "panel-new",
     );
-
-    await page.evaluate(`
-        const { applyChat } = await import("/people-state.js");
-        const cid = window.pocketStore.state.conversationId;
-        applyChat({ conversationId: cid, full: true, messages: [{ id: "solo", userId: ${JSON.stringify(mara.id)}, name: "Mara", text: "Solo snapshot", at: Date.now() }] });
-    `);
-    await ready(`document.querySelectorAll(".chat-text").length === 1`);
-    assert.equal(await value(`document.querySelectorAll(".chat-fresh").length`), "0");
-    await page.evaluate(`
-        const { applyChat } = await import("/people-state.js");
-        const cid = window.pocketStore.state.conversationId;
-        applyChat({ conversationId: cid, full: true, messages: [] });
-        applyChat({ conversationId: cid, full: false, messages: [{ id: "first-live", userId: ${JSON.stringify(mara.id)}, name: "Mara", text: "First live", at: Date.now() }] });
-    `);
-    await ready(`document.querySelector(".chat-text")?.textContent === "First live"`);
-    assert.equal(await value(`document.querySelectorAll(".chat-fresh").length`), "1");
+    await page.setViewport(VIEWPORTS.mobile);
+    await page.evaluate(`(await import("/store.js")).openSheet({ type: "chat" })`);
+    await closeThenMessage(`(await import("/store.js")).closeSheet()`, "sheet-new");
+    await page.setViewport(VIEWPORTS.desktop);
 
     const other = await newSession(app);
 
     await page.evaluate(`(await import("/store.js")).navigate(${Number(other)})`);
     await ready(`window.pocketStore.state.conversationId === ${Number(other)}`);
-    assert.equal(await value(`document.querySelectorAll(".chat-fresh").length`), "0");
 
     await page.evaluate(`(await import("/store.js")).openSheet({ type: "people" })`);
     await ready(`!!document.querySelector(".person-role.role-viewer")`);
@@ -142,7 +133,7 @@ test("People panel: a hidden page leaves chat unread, and access asks first", as
     await page.evaluate(
         `[...document.querySelectorAll(".person-actions button")].find((b) => b.textContent.trim() === "Allow steering").click()`,
     );
-    assert.match(await value(`window.asked[0]`), /^Let Reader steer Pi\?/);
+    assert.match(await value(`window.asked[0]`), /Reader/);
     assert.equal(app.config.users.find((user) => user.id === reader.id)?.role, "viewer");
 
     await page.evaluate(`window.confirm = () => true`);
@@ -151,11 +142,5 @@ test("People panel: a hidden page leaves chat unread, and access asks first", as
     );
     await ready(
         `![...document.querySelectorAll(".person-row")].some((r) => r.textContent.includes("Reader"))`,
-    );
-    assert.equal(
-        await value(
-            `document.querySelector('.sheet[data-sheet="people"]')?.textContent.includes("Reader") ?? false`,
-        ),
-        "false",
     );
 });

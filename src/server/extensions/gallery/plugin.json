@@ -1,0 +1,11 @@
+{
+    "title": "Extension gallery",
+    "order": 260,
+    "default": "on-in-old-profiles",
+    "library": {
+        "group": "Tools & system",
+        "icon": "grid",
+        "line": "Find extensions and themes.",
+        "order": 340
+    }
+}

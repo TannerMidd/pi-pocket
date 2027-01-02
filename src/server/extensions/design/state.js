@@ -153,8 +153,6 @@ export function sessionState() {
         wanted: null,
         /** Bumped to load the frame again. */
         reload: 0,
-        /** Whether the frame's bridge can inspect, edit, and tweak (it is there when the bridge has `send`). */
-        bridge: true,
         ...systemState(),
     };
 }

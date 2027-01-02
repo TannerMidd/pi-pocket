@@ -1,7 +1,7 @@
 // HTML from a reply, run: in the server's sandboxed frame page (`/a/frame`), only once someone taps Run. The frame has
 // an opaque origin, as artifacts do: it can run scripts and reach the network, never the app or its cookies.
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { useArtifactBridge } from "./artifact-bridge.js";
+import { useArtifactBridge, useBoundFrame } from "./artifact-bridge.js";
 import { html } from "./ui.js";
 
 /**
@@ -59,6 +59,8 @@ export function RunFrame({
     const ref = useRef(null);
     const [height, fitHeight, resetFit] = useFitHeight(240, MIN_HEIGHT, MAX_HEIGHT);
 
+    const frameSrc = useBoundFrame(ref, "/a/frame", { reset: source });
+
     // It may offer a follow-up for the message box, as an artifact may; `from` names it there. It keeps state only as
     // an artifact (`artifact`, its id): a reply's HTML has none. Its frame page opens the line to the app, and the HTML
     // it writes in keeps it (`ARTIFACT_BRIDGE`, `src/server/http/artifacts.ts`).
@@ -92,11 +94,15 @@ export function RunFrame({
         return () => removeEventListener("message", onMessage);
     }, [source]);
 
+    if (!frameSrc) {
+        return null;
+    }
+
     return html`<iframe
         class="run-frame"
         ref=${ref}
         key=${source}
-        src="/a/frame"
+        src=${frameSrc}
         sandbox=${SANDBOX}
         allow="fullscreen; clipboard-write"
         referrerpolicy="no-referrer"

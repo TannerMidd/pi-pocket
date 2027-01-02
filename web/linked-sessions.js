@@ -1,10 +1,13 @@
-// The server list is the only source of relationship names and counts. The transcript stays in its own session.
+// A session's lead, and the sessions it leads, over its transcript. The server list is the only source of relationship
+// names and counts. The transcript stays in its own session. A view (`links` in `views.js`) draws them: Pi Pocket's own
+// is `pocket-running` in `src/server/extensions/`.
 import { useMemo } from "preact/hooks";
 import { descendantCount, familyAttention, familyIndex } from "./session-tree.js";
 import { needOf } from "./sessions.js";
 import { finishedUnseen } from "./seen.js";
 import { collab, isUnread, navigate, openFamily, sessionUnread, store } from "./store.js";
-import { drawnFor, html, Icon } from "./ui.js";
+import { drawnFor, html } from "./ui.js";
+import { renderView } from "./views.js";
 
 function Relationships() {
     const { conversationId, sessions, sessionsLoaded, unread, peekSeen, server } = store.state;
@@ -24,55 +27,38 @@ function Relationships() {
         lead && (isUnread(lead.id) || finishedUnseen(lead) || (collab() && sessionUnread(lead)));
     const info = counts.get(node);
 
-    return html`<nav class="family-context" aria-label="Related sessions">
-        ${
-            lead &&
-            html`<button
-                class="lead-route"
-                data-family-open="lead"
-                aria-label=${`Lead: ${lead.title ?? "New session"}${fresh ? ", unread" : ""}`}
-                onClick=${() => navigate(lead.id)}
-            >
-                <${Icon} name="fork" size=${14} />
-                <span>Lead</span>
-                <strong>${lead.title ?? "New session"}</strong>
-                ${fresh && html`<span class="lead-unread">Unread</span>`}
-                <${Icon} name="chevron" size=${13} />
-            </button>`
-        }
-        ${
+    const model = {
+        conversationId,
+        lead: lead
+            ? Object.freeze({
+                  id: lead.id,
+                  title: lead.title ?? "New session",
+                  unread: Boolean(fresh),
+              })
+            : null,
+        // Null for a session that leads none; 0 for one whose linked sessions are all in the archive.
+        linked: family ? kids : null,
+        waiting: info?.waiting ?? 0,
+        failed: info?.failed ?? 0,
+    };
+
+    const actions = {
+        lead: () => lead && navigate(lead.id),
+        /** Open the index of the linked sessions. `event` says where the focus returns to. */
+        browse: (event) =>
             family &&
-            html`<button
-                data-family-open="header-family"
-                aria-label=${
-                    kids === 0
-                        ? "Browse archived links"
-                        : "Browse " +
-                          kids +
-                          " linked sessions" +
-                          (info?.waiting ? ", " + info.waiting + " waiting" : "") +
-                          (info?.failed ? ", " + info.failed + " failed" : "")
-                }
-                onClick=${(event) =>
-                    openFamily(
-                        conversationId,
-                        "",
-                        event.currentTarget,
-                        kids === 0 ? "archived" : "all",
-                    )}
-            >
-                <${Icon} name="fork" size=${14} />
-                <strong>
-                    ${kids === 0 ? "Archived" : kids.toLocaleString()}<span class="linked-word">${kids === 0 ? " links" : " linked"}</span>
-                </strong>
-                ${
-                    info?.waiting > 0 &&
-                    html`<span class="family-attn">${info.waiting} waiting</span>`
-                }
-                ${info?.failed > 0 && html`<span class="family-attn">${info.failed} failed</span>`}
-                <${Icon} name="chevron" size=${13} />
-            </button>`
-        }
+            openFamily(conversationId, "", event?.currentTarget, kids === 0 ? "archived" : "all"),
+    };
+
+    return html`<nav class="family-context" aria-label="Related sessions">
+        ${renderView(
+            "links",
+            () => html`
+                ${lead && html`<button onClick=${actions.lead}>Lead: ${model.lead.title}</button>`}
+                ${family && html`<button onClick=${actions.browse}>Linked sessions</button>`}
+            `,
+            () => ({ model, actions, parts: {} }),
+        )}
     </nav>`;
 }
 
@@ -87,6 +73,7 @@ export const LinkedSessions = drawnFor(
         "peekSeen",
         "chatRead",
         "chatReads",
+        "extensionsRev",
     ],
     Relationships,
 );

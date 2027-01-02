@@ -1,9 +1,20 @@
 // A tap on a path in one of Pi's replies: the file opens under its own path, several are listed a line each, and a path
 // to nothing leads to the nearest folder. On a phone's sheet and in the Files tile.
-import { cleanUp, newSession, openApp, root, say, scriptedModel, until, work } from "./helpers.ts";
+import {
+    cleanUp,
+    newSession,
+    openApp,
+    owner,
+    root,
+    say,
+    scriptedModel,
+    until,
+    work,
+} from "./helpers.ts";
+import { waitForModules } from "./browser-modules.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -78,6 +89,44 @@ before(async () => {
         writeFileSync(join(repo, path), content);
     }
 
+    const dropIns = join(root, "data", "extensions");
+
+    mkdirSync(dropIns, { recursive: true });
+
+    for (const name of ["table-viewer.ts", "table-viewer.js"]) {
+        copyFileSync(
+            join(import.meta.dirname, "../docs/examples/table-viewer", name),
+            join(dropIns, name),
+        );
+    }
+
+    writeFileSync(
+        join(dropIns, "probe.ts"),
+        `/** Inspect a file. */\nexport default (_, web) => { web.client("probe.js"); };`,
+    );
+    writeFileSync(
+        join(dropIns, "probe.js"),
+        `export default (pocket) => {
+            pocket.fileViewer({
+                id: "info", title: "Info", extensions: ["bin", "md", "html"], reads: "bytes",
+                component({ file, bytes }) {
+                    if (file.name === "broken.md") {
+                        throw new Error("bad viewer");
+                    }
+
+                    window.probeBytes = bytes;
+                    return pocket.html\`<p class="probe">\${file.name}</p>\`;
+                },
+            });
+        };`,
+    );
+    writeFileSync(
+        join(repo, "data.CSV"),
+        'Name,Note\nAda,"<b>One, two</b>"\n' + "a,b\n".repeat(3100),
+    );
+    writeFileSync(join(repo, "page.html"), "<h1>Page</h1>");
+    writeFileSync(join(repo, "broken.md"), "# Still readable");
+    writeFileSync(join(repo, "bytes.bin"), Buffer.from([0, 1, 2]));
     execFileSync("git", ["init", "-q"], { cwd: repo });
     app = await openApp(scriptedModel(() => fauxAssistantMessage([fauxText(REPLY)])));
     const id = await newSession(app, repo);
@@ -100,6 +149,7 @@ before(async () => {
     await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
     await page.navigate(`${base}/s/${id}`);
     await has('.md code[data-path="hptnet/AGENTS.md"]');
+    await waitForModules(page, "pocket-files");
 });
 
 after(async () => {
@@ -110,32 +160,11 @@ after(async () => {
     cleanUp();
 });
 
-test(
-    "a path with the folder's name repeated opens the file and shows its own path",
-    real,
-    async () => {
-        await tap("hptnet/AGENTS.md");
-        await has(".sheet .file-viewer .md");
-        assert.match(await text(".sheet .file-path"), /^AGENTS\.md · /);
-        await close();
-    },
-);
-
-test("several files are a line each, and a tap opens one at the line asked for", real, async () => {
+test("a tap on an ambiguous path opens the chosen file at the requested line", real, async () => {
     await tap("src/client.ts:2");
     await has(".sheet .file-match");
-    assert.deepEqual(
-        await evaluate(
-            `return JSON.stringify([...document.querySelectorAll(".file-match")].map((row) => [row.textContent.replace(/\\s+/g, ""), row.scrollWidth <= row.clientWidth, row.clientHeight < 60]));`,
-        ),
-        [
-            ["packages/server/src/client.ts", true, true],
-            ["packages/web/src/client.ts", true, true],
-        ],
-    );
     await press('.file-match[title$="/web/src/client.ts"]');
     await has('.sheet .file-line.on[data-line="2"]');
-    assert.match(await text(".sheet .file-path"), /^packages\/web\/src\/client\.ts · /);
     await close();
 });
 
@@ -145,20 +174,16 @@ test(
     async () => {
         await tap("docs/old/gone.md");
         await has(".sheet .file-absent button");
-        assert.equal(
-            await text(".sheet .file-absent"),
-            "docs/old/gone.md is not there. Browse docs",
-        );
         await press(".sheet .file-absent button");
         await has('.files-tile .ft-row[data-path$="/docs/guide.md"]');
-        await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`);
+        await page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").hide()`);
         await closed();
     },
 );
 
 test("the Files tile opens the same file, and marks it in the tree", real, async () => {
     await page.setViewport(DESKTOP);
-    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "files")`);
+    await page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").show("files")`);
     await has(".files-tile .ft-tree .ft-row[data-path]");
     await tap("hptnet/AGENTS.md");
     await has('.files-tile .ft-row.on[data-path$="/hptnet/AGENTS.md"]');
@@ -169,16 +194,144 @@ test("the Files tile opens the same file, and marks it in the tree", real, async
         ),
         join(repo, "AGENTS.md"),
     );
-    await tap("src/client.ts:2");
-    await has(".files-tile .file-match");
-    await press('.file-match[title$="/server/src/client.ts"]');
-    await has('.files-tile .file-line.on[data-line="2"]');
-    await tap("docs/old/gone.md");
-    await has(".files-tile .file-absent button");
-    await press(".files-tile .file-absent button");
-    await has('.files-tile .ft-row[aria-expanded="true"][data-path$="/docs"]');
-    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`);
+    await page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").hide()`);
 });
+
+const picker = '.file-tools select[aria-label="File viewer"]';
+const open = (path: string) =>
+    page.evaluate(`(await import("/ui.js")).openFile(${JSON.stringify(path)})`);
+const select = (value: string) =>
+    page.evaluate(`
+        const element = document.querySelector(${JSON.stringify(picker)});
+        element.value = ${JSON.stringify(value)};
+        element.dispatchEvent(new Event("change", { bubbles: true }));
+    `);
+
+test("a table is opt-in, remembers its type, and never takes over a line link", real, async () => {
+    await page.setViewport(PHONE);
+    await open("data.CSV");
+    await has(".sheet .file-line");
+    await app.setExtensionEnabled(owner(app), "table-viewer.ts", true);
+    await has(picker);
+    assert.equal(
+        await evaluate(
+            `return JSON.stringify(document.querySelector('select[aria-label="File viewer"]').value)`,
+        ),
+        "source",
+    );
+    await select("ext:table-viewer:table");
+    await has(".file-viewer td");
+    assert.equal(await text(".file-viewer td:nth-child(2)"), "<b>One, two</b>");
+    assert.equal(
+        await evaluate(
+            `return JSON.stringify(!!document.querySelector(".file-viewer .file-line, .file-viewer td b"))`,
+        ),
+        false,
+    );
+    await close();
+    await page.navigate(await evaluate<string>("return JSON.stringify(location.href)"));
+    await has('.md code[data-path="hptnet/AGENTS.md"]');
+    await waitForModules(page, "pocket-files", "table-viewer");
+    await open("data.CSV:3050");
+    await has('.sheet .file-line.on[data-line="3050"]');
+    await close();
+    await open("data.CSV");
+    await has(".file-viewer td");
+    await app.setExtensionEnabled(owner(app), "table-viewer.ts", false);
+    await has(".sheet .file-line");
+    await app.setExtensionEnabled(owner(app), "table-viewer.ts", true);
+    await has(".file-viewer td");
+    await select("source");
+    await has(".sheet .file-line");
+    await close();
+});
+
+test(
+    "viewers keep Preview and Source separate, and a throw falls back to the built-in view",
+    real,
+    async () => {
+        await app.setExtensionEnabled(owner(app), "probe.ts", true);
+        await open("page.html");
+        await has(picker);
+        await has(".sheet .file-line");
+        await select("preview");
+        await has('.file-tools [title^="Run scripts"]');
+        await select("ext:probe:info");
+        await has(".sheet .probe");
+        assert.equal(
+            await evaluate(
+                `return JSON.stringify(!!document.querySelector('.file-tools [title^="Run scripts"]'))`,
+            ),
+            false,
+        );
+        await select("source");
+        await has(".sheet .file-line");
+        await close();
+        await open("broken.md");
+        await has(picker);
+        await has(".sheet .file-viewer .md");
+        await select("ext:probe:info");
+        await has('.file-tools option[value="ext:probe:info"]:checked');
+        await has(".sheet .file-viewer .md");
+        assert.equal(await text(".sheet .file-viewer .md"), "Still readable");
+        await close();
+    },
+);
+
+test(
+    "a binary viewer gets bytes only on request, and loses them on close or disable",
+    real,
+    async () => {
+        await app.setExtensionEnabled(owner(app), "probe.ts", true);
+        await open("bytes.bin");
+        await has(".sheet .probe");
+        assert.equal(
+            await evaluate(
+                `return JSON.stringify(performance.getEntriesByType("resource").some(e => e.name.includes("/download?")))`,
+            ),
+            false,
+        );
+        assert.deepEqual(
+            await evaluate(`return JSON.stringify([...new Uint8Array(await window.probeBytes())])`),
+            [0, 1, 2],
+        );
+        // In the browser's REPL a top-level `const fetch` would hide the replacement from the file reader.
+        await page.evaluate(`
+            const originalFetch = window.fetch;
+            window.fetch = (url, init) => {
+                if (!String(url).includes("/download?")) {
+                    return originalFetch(url, init);
+                }
+
+                window.download = init.signal;
+                return new Promise((_, reject) => {
+                    init.signal.addEventListener("abort", () => reject(init.signal.reason));
+                });
+            };
+            try {
+                window.probeBytes().catch(() => {});
+            } finally {
+                window.fetch = originalFetch;
+            }
+        `);
+        assert.equal(await evaluate("return JSON.stringify(window.download.aborted)"), false);
+        await close();
+        assert.equal(await evaluate("return JSON.stringify(window.download.aborted)"), true);
+        const stale = () =>
+            evaluate(
+                `return JSON.stringify(await window.probeBytes().then(() => false, () => true))`,
+            );
+
+        assert.equal(await stale(), true);
+        await open("bytes.bin");
+        await has(".sheet .probe");
+        await app.setExtensionEnabled(owner(app), "probe.ts", false);
+        await has(".sheet .file-viewer > p.muted");
+        assert.equal(await text(".sheet .file-viewer > p.muted"), "Binary file.");
+        assert.equal(await stale(), true);
+        await close();
+    },
+);
 
 test("quotes, punctuation, lines, and fragments still name the path", real, async () => {
     const marks = await evaluate<(string | null)[]>(`

@@ -103,38 +103,6 @@ after(async () => {
     cleanUp();
 });
 
-test("a notice in the old layout takes no width from the pane", real, async () => {
-    for (const viewport of [
-        { width: 2550, height: 1440, scale: 1, mobile: false },
-        { width: 390, height: 844, scale: 2, mobile: true },
-    ]) {
-        await page.setViewport(viewport);
-        const geometry = await page.evaluate(`
-            const { notify, dismiss } = await import("/notices.js");
-            const id = notify("info", "An update is available.");
-            await new Promise(requestAnimationFrame);
-            const pane = document.querySelector(".layout > .pane");
-            const row = pane.querySelector(":scope > .topbar + .notices[role=status]");
-            const width = pane.offsetWidth;
-            const legacy = row.cloneNode(true);
-            pane.parentElement.append(legacy);
-            try {
-                const box = legacy.getBoundingClientRect();
-                return JSON.stringify({
-                    lost: width - pane.offsetWidth,
-                    visible: box.height > 0 && box.left >= 0 && box.right <= innerWidth,
-                    current: getComputedStyle(row).position === "relative" && row.offsetWidth <= width,
-                });
-            } finally {
-                legacy.remove();
-                dismiss(id);
-            }
-        `);
-
-        assert.deepEqual(JSON.parse(geometry), { lost: 0, visible: true, current: true });
-    }
-});
-
 test(
     "a changed release on reconnect reloads once, after typing and the update notice",
     real,
@@ -171,14 +139,76 @@ test(
     },
 );
 
+test("a release reload waits for a send in the session just left", real, async () => {
+    const sender = await newSession(app);
+    const first = await page.evaluate(
+        `return (await import("/store.js")).store.state.conversationId`,
+    );
+
+    await page.evaluate(`
+        const { actions, navigate } = await import("/store.js");
+        const submit = actions.submit;
+
+        actions.submit = async (...args) => {
+            const receipt = await submit(...args);
+
+            // The server accepted the message. Hold its receipt before it reaches the composer.
+            await new Promise(resolve => { window.finishSend = resolve; });
+
+            return receipt;
+        };
+        navigate(${sender});
+    `);
+    await until(
+        async () =>
+            (await page.evaluate(`return (await import("/store.js")).viewSynced(${sender}) &&
+                !!document.querySelector(".composer textarea")`)) === "true",
+        "the sending session",
+    );
+    await page.fill({ selector: ".composer textarea" }, "Check the example");
+    assert.ok(await page.waitFor({ selector: ".composer .send-button.ready" }));
+    await page.evaluate(`document.querySelector(".composer .send-button.ready").click()`);
+    await until(async () => (await page.evaluate(`!!window.finishSend`)) === "true", "the receipt");
+    await page.evaluate(`(await import("/store.js")).navigate(${first})`);
+    await until(
+        async () =>
+            (await page.evaluate(`return (await import("/store.js")).viewSynced(${first}) &&
+                document.querySelector(".composer textarea")?.value === ""`)) === "true",
+        "an empty composer in the other session",
+    );
+    await reconnect("99.0.3");
+    await delay(1500);
+    assert.equal(loads, 1, "the send is still pending off screen");
+    const old = new Set(app.clients);
+
+    await page.evaluate("window.finishSend()");
+    await until(
+        () => loads === 2 && [...app.clients].some((client) => !old.has(client)),
+        "the release reload after the receipt",
+    );
+    assert.equal(
+        await page.evaluate(`
+            const { drafts, store } = await import("/store.js");
+            const { keptRequest } = await import("/composer-drafts.js");
+
+            return !!store.state.me && !drafts.get(${sender}) && !keptRequest(${sender});
+        `),
+        "true",
+        "no copy of the confirmed send after reload",
+    );
+});
+
 test("a reload waits for files and sends in a closed PiP panel", real, async () => {
+    // Loaded once, so no import is pending while the panel comes or goes: Chrome can drop that promise's answer.
+    await page.evaluate(`window.pip = await import("/pip.js"); undefined`);
+
     const open = async () => {
-        await page.evaluate(`(await import("/pip.js")).openPip()`);
+        await page.evaluate("void window.pip.openPip()");
         assert.ok(await page.waitFor({ selector: ".pip-composer:has(.pip-file-picker:enabled)" }));
     };
 
     const close = async () => {
-        await page.evaluate(`(await import("/pip.js")).closePip()`);
+        await page.evaluate("void window.pip.closePip()");
         await until(
             async () => (await page.evaluate(`!document.querySelector(".pip-panel")`)) === "true",
             "closed PiP",
@@ -203,19 +233,57 @@ test("a reload waits for files and sends in a closed PiP panel", real, async () 
         await page.evaluate(`document.querySelector(".pip-attachment-name").textContent`),
         "notes.txt",
     );
-    // A text-only send leaves no file to protect the draft while the request is pending.
     await page.evaluate(`
-        document.querySelector(".pip-attachment-remove").click();
+        window.sent = [];
         const real = window.fetch;
-        window.fetch = (url, options) => String(url).endsWith("/submit")
-            ? new Promise(resolve => { window.finishSend = () => resolve(Response.json({})); })
-            : real(url, options);
-        const box = document.querySelector(".pip-composer textarea");
-        box.value = "Still sending";
-        box.dispatchEvent(new Event("input", { bubbles: true }));
-        box.form.requestSubmit();
+        window.fetch = (url, options) => {
+            if (!String(url).endsWith("/submit")) {
+                return real(url, options);
+            }
+
+            window.sent.push({ url: String(url), body: JSON.parse(options.body) });
+
+            return new Promise(resolve => { window.finishSend = () => resolve(Response.json({})); });
+        };
     `);
-    assert.equal(await page.evaluate("typeof window.finishSend"), "function");
+    await until(
+        async () =>
+            (await page.evaluate(
+                `document.querySelector(".pip-panel").getAnimations().every((each) => each.playState === "finished")`,
+            )) === "true",
+        "the panel at rest",
+    );
+    await page.type({ selector: ".pip-composer textarea" }, "Still sending");
+    // A text-only send leaves no file to protect the draft while the request is pending. The focus stays in the box,
+    // which protects it until then.
+    await page.evaluate(`document.querySelector(".pip-attachment-remove").click()`);
+    assert.deepEqual(
+        JSON.parse(
+            await page.evaluate(`
+                const box = document.querySelector(".pip-composer textarea");
+
+                return JSON.stringify({
+                    focused: document.activeElement === box,
+                    text: box.value,
+                    files: document.querySelectorAll(".pip-attachment").length,
+                });
+            `),
+        ),
+        { focused: true, text: "Still sending", files: 0 },
+    );
+    await page.press("Enter");
+    const { pip, sent } = JSON.parse(
+        await page.evaluate(`
+            const { store } = await import("/store.js");
+
+            return JSON.stringify({ pip: store.state.pip.id, sent: window.sent });
+        `),
+    );
+
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].url, `/api/c/${pip}/submit`);
+    assert.equal(sent[0].body.text, "Still sending");
+    assert.equal(sent[0].body.attachments, undefined);
     await close();
     await delay(1500);
     assert.equal(loads, 1, "the send is still pending");

@@ -53,11 +53,14 @@ import { COMMAND_ENTRY, SHELL_ENTRY } from "./entry-format.ts";
 import { describe } from "./errors.ts";
 import { presentationOptions, queuePresentation } from "./entry-presentation.ts";
 import { agentInfo } from "./models.ts";
+import { agentRole, sessionAudience } from "./agent-facet-rpc.ts";
 import {
     type ClientBlock,
     type ClientEntry,
     type ClientLive,
     type ClientLiveUpdate,
+    entryText,
+    FIRST_ROWS,
     firstEntries,
     lightEntry,
     liveMessageDelta,
@@ -140,6 +143,8 @@ export type PeekSummary = {
         requestedBy?: string;
         /** An extension's question (`host.ask`): answered on its card, where its fields are. */
         form?: true;
+        /** Only the owner's app change card can turn on a new drop-in. */
+        customization?: true;
     }[];
 };
 
@@ -191,6 +196,8 @@ export interface Client {
      * briefly overlaps the old connection. Sent in `hello`; peek lists name it.
      */
     readonly connection: string;
+    /** A Web tab that can resume an app change across a reload and answer a readiness probe. */
+    readonly appTab?: string;
     /** Other sessions this tab shows as peek tiles on screen now; each gets `peek` events (`PocketApp.setPeeks`). */
     peeks?: Set<ConversationId>;
     /** The number of the last peek list taken, so one that arrives late does not undo a newer one. */
@@ -377,6 +384,8 @@ export class Room {
     readonly clients = new Set<Client>();
     /** Tabs that show this session as a peek tile. They are not here: they get only `peek` events, and no presence. */
     readonly peekers = new Set<Client>();
+    /** Workspace readers get prose only. They are not here, reading chat, typing or suppressing notifications. */
+    readonly panes = new Map<Client, () => boolean>();
     /** The JSON of the peek each peeker last got, so an unchanged tile is not sent again. */
     readonly #peekSent = new WeakMap<Client, string>();
     #peekTimer: NodeJS.Timeout | undefined;
@@ -688,6 +697,10 @@ export class Room {
             for (const client of this.clients) {
                 this.push(client, false);
             }
+
+            for (const reader of this.panes.keys()) {
+                this.push(reader, false);
+            }
         }, 90);
     }
 
@@ -740,7 +753,7 @@ export class Room {
             return;
         }
 
-        for (const client of this.clients) {
+        for (const client of [...this.clients, ...this.panes.keys()]) {
             for (const id of changed) {
                 client.sentEntries.delete(id);
             }
@@ -775,8 +788,9 @@ export class Room {
      */
     push(client: Client, full: boolean): void {
         const view = this.#view;
+        const pane = this.panes.get(client);
 
-        if (view === undefined) {
+        if (view === undefined || (pane && !pane())) {
             return;
         }
 
@@ -794,7 +808,7 @@ export class Room {
         // What the tab kept from before, when it is what this server would send it: those entries count as sent.
         const kept = full ? this.#kept(client, order) : 0;
         const from = full && (client.protocol ?? 1) >= 4 ? firstEntries(projected) : 0;
-        const light = full && (client.protocol ?? 1) >= 5;
+        const light = !pane && full && (client.protocol ?? 1) >= 5;
         const entries: ClientEntry[] = [];
         let partial = false;
 
@@ -852,6 +866,20 @@ export class Room {
 
         client.orderKey = orderKey;
         client.orderCount = order.length;
+
+        // Do not build or send approvals, surfaces, tool output, queue, people or other session controls for a reader.
+        if (pane) {
+            client.send("view", {
+                full,
+                conversation: { id: this.id },
+                entries: entries.map((entry) => this.#paneEntry(entry)),
+                ...(orderChanged || full ? orderPart : {}),
+                live: this.#liveFor(client, view.docs["pi.live"] as LiveState | undefined, true),
+            });
+
+            return;
+        }
+
         const agentState = (view.docs["pi.agent"] ?? {}) as AgentState;
         const inbox = (view.docs["pi.inbox"] ?? { items: [] }) as unknown as InboxState;
         // These grow with the session (authors has one item per message) but rarely change: streaming sends an update
@@ -1036,7 +1064,7 @@ export class Room {
 
         client.send("view", {
             full,
-            conversation: this.#app.conversationInfo(this),
+            conversation: this.#app.conversationInfo(this, client.user),
             entries,
             ...(orderChanged || full ? orderPart : {}),
             // Last, so that nothing that throws before the send leaves the server thinking the tab has these blocks.
@@ -1053,8 +1081,26 @@ export class Room {
             approvals: this.#app.approvals
                 .forConversation(this.id)
                 .filter((review) => !review.ownerOnly || client.user.role === "owner"),
+            agentRole: this.#agentRoleFor(client),
             ...fields,
         });
+    }
+
+    /**
+     * The role Pi acts with when this tab's person sends (beta 5 design §3): the agent's cap (`agentRole`, as agent entries
+     * get it) with this person as the requester and everyone who can see the session as the audience.
+     */
+    #agentRoleFor(client: Client): { role: User["role"] } {
+        const app = this.#app;
+        const role = agentRole(
+            {
+                requester: () => ({ id: client.user.id, role: client.user.role }),
+                audience: (id) => sessionAudience(app, id),
+            },
+            this.id,
+        )?.role;
+
+        return { role: role ?? client.user.role };
     }
 
     /** The surfaces this tab has not got at their revision, as its person sees them, and the ones that went since. */
@@ -1206,6 +1252,37 @@ export class Room {
         };
     }
 
+    /** Keep the same order and paging boundaries as the active view, but only the words its public rows can show. */
+    #paneEntry(entry: ClientEntry) {
+        const { id, kind } = entry;
+
+        if (
+            kind === "user" &&
+            this.authors[id] !== undefined &&
+            !entry.presentation &&
+            !entry.text.startsWith("[scheduled] ")
+        ) {
+            return { id, kind, text: entryText(entry), at: entry.at };
+        }
+
+        if (kind === "assistant") {
+            return {
+                id,
+                kind,
+                blocks: entry.blocks.filter((block) => block.type === "text"),
+                at: entry.at,
+            };
+        }
+
+        return { id, kind: "other" };
+    }
+
+    paneBefore(before: number) {
+        return this.entriesBefore(before, { rows: FIRST_ROWS }).map((entry) =>
+            this.#paneEntry(entry),
+        );
+    }
+
     /** The live run as tabs get it, projected once for each state of it. */
     #projectLive(live: LiveState | undefined): ClientLive {
         // The wait for a provider's limit is not in the run's documents: it comes from the app's limit gate.
@@ -1230,9 +1307,23 @@ export class Room {
      * The live run for this client. One whose code takes protocol 3 gets the message as what changed since its last
      * update; older code, the whole message each time.
      */
-    #liveFor(client: Client, state: LiveState | undefined): ClientLiveUpdate {
+    #liveFor(client: Client, state: LiveState | undefined, pane = false): ClientLiveUpdate {
         const original = this.#projectLive(state);
-        const live = client.user.role === "owner" ? original : sharedLive(original);
+        let live = client.user.role === "owner" ? original : sharedLive(original);
+
+        if (pane) {
+            const blocks = live.generation?.message?.blocks.filter(
+                (block) => block.type === "text",
+            );
+
+            live = {
+                busy: live.busy,
+                ...(blocks && live.generation
+                    ? { generation: { attempt: live.generation.attempt, message: { blocks } } }
+                    : {}),
+            };
+        }
+
         const generation = live.generation;
         const sent = client.liveBlocks;
 
@@ -1439,6 +1530,9 @@ export class Room {
                         ? {}
                         : { requestedBy: request.requestedBy }),
                     ...(request.form === undefined ? {} : { form: true as const }),
+                    ...(request.customization === undefined
+                        ? {}
+                        : { customization: true as const }),
                 })),
         };
     }
@@ -1537,11 +1631,11 @@ export class Room {
         this.#closeTimer = undefined;
     }
 
-    /** Close shortly after the last client (and peeker) leaves, so a reload does not rebuild the view. */
+    /** Close shortly after the last tab, tile or reader leaves, so a reload does not rebuild the view. */
     closeLater(onClose: () => void): void {
         clearTimeout(this.#closeTimer);
         this.#closeTimer = setTimeout(() => {
-            if (this.clients.size === 0 && this.peekers.size === 0) {
+            if (this.clients.size === 0 && this.peekers.size === 0 && this.panes.size === 0) {
                 this.close();
                 onClose();
             }

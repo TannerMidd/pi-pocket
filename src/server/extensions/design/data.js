@@ -11,9 +11,9 @@ const timeOf = (artifact) => artifact.versions.at(-1)?.createdAt ?? 0;
  * The designs of the session, newest first: the app's own list (live: it changes when Pi publishes) with what only the
  * server's list has (group, kind, restores).
  */
-export function designsOf(appView, listed) {
+export function designsOf(artifacts, listed) {
     const extras = new Map((listed ?? []).map((each) => [each.id, each]));
-    const live = (appView?.artifacts ?? []).filter((each) => each.type === "html");
+    const live = (artifacts ?? []).filter((each) => each.type === "html");
 
     return live
         .map((each) => {
@@ -22,6 +22,7 @@ export function designsOf(appView, listed) {
             return {
                 id: each.id,
                 title: each.title,
+                shareable: each.shareable,
                 group: more?.group,
                 kind: more?.kind ?? "page",
                 versions: each.versions.map((version) => ({

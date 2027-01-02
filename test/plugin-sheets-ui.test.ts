@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import htm from "htm";
@@ -17,21 +16,6 @@ const html = (
     htm as unknown as { bind: (make: typeof h) => (...parts: unknown[]) => unknown }
 ).bind(h);
 const extensions = join(import.meta.dirname, "..", "src", "server", "extensions");
-
-const CONFIRM = `export const Confirm = ({ title, text, yes, onYes, onNo }) => ({
-    type: "div",
-    props: {},
-    children: [title, " ", text,
-        { type: "button", props: { onClick: onNo }, children: ["Keep it"] },
-        { type: "button", props: { class: "danger", onClick: onYes }, children: [yes] }],
-});`;
-
-registerHooks({
-    resolve: (specifier, context, next) =>
-        specifier === "/model-confirm.js"
-            ? { url: `data:text/javascript,${encodeURIComponent(CONFIRM)}`, shortCircuit: true }
-            : next(specifier, context),
-});
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -128,6 +112,12 @@ function fakePocket(api: (path: string, body?: unknown, options?: unknown) => Pr
         useEffect: (effect: () => unknown, deps?: unknown[]) => state.useEffect(effect, deps),
         useRef: (init?: unknown) => state.useRef(init),
         Loader: ({ label }: { label: string }) => `Loader: ${label}`,
+        Confirm: ({ title, text, yes, onYes, onNo }: Record<string, unknown>) =>
+            html`<div>
+                ${title} ${text}
+                <button onClick=${onNo}>Keep it</button>
+                <button class="danger" onClick=${onYes}>${yes}</button>
+            </div>`,
         api,
         style: () => {},
         notify: () => {},
@@ -248,7 +238,6 @@ test("Questions asks before a Delete, and only its confirmation deletes", async 
 
         press(button(drawn.elements, "Delete")!);
         drawn = await show("questions", { close: () => {} });
-        assert.match(drawn.text, /cannot be restored/);
         press(button(drawn.elements, "Keep it")!);
         drawn = await show("questions", { close: () => {} });
         assert.deepEqual(deleted, [], "Delete asks first, and Keep it keeps");

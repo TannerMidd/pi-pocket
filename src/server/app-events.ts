@@ -18,6 +18,8 @@ export interface AppEvents {
     };
     "session.renamed": { conversationId: number; title: string };
     "session.archived": { conversationId: number; archived: boolean };
+    /** A lead accepted the finished work of a session that it started (since 1.0.0): seldom does more come there. */
+    "session.accepted": { conversationId: number };
     /** The owner removed an archived session from the app (since 0.30.0): its id is never shown again. */
     "session.removed": { conversationId: number };
     /**
@@ -60,6 +62,7 @@ export const APP_EVENTS: readonly AppEventName[] = [
     "session.created",
     "session.renamed",
     "session.archived",
+    "session.accepted",
     "session.removed",
     "message.sent",
     "run.started",

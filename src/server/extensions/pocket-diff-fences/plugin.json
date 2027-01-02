@@ -1,0 +1,11 @@
+{
+    "title": "Diff fences",
+    "order": 59,
+    "default": "on",
+    "library": {
+        "group": "Creation & display",
+        "icon": "diff",
+        "line": "Render diff and patch code blocks as interactive diffs.",
+        "order": 281
+    }
+}

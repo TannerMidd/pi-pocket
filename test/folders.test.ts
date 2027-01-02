@@ -537,6 +537,10 @@ test("20 sessions that wait for 10 s keep the server's thread free, and tell the
     const { stdout } = await promisify(execFile)(
         process.execPath,
         [
+            // V8 does parts of a garbage collection in tasks, and each is a turn of the loop: one collection adds
+            // hundreds or thousands. With these flags it does them at once, and `busy` still has their time.
+            "--no-incremental-marking",
+            "--no-concurrent-sweeping",
             "--input-type=module",
             "-e",
             `import { performance } from "node:perf_hooks";

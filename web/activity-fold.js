@@ -32,3 +32,44 @@ export function activityOpen({ chosen, lone, live, newest, words, fold }) {
 
     return fold === true ? false : live === true || newest === true;
 }
+
+/**
+ * A hand-opened tool survives a change of renderer. Keep only ids for this visit. Replacing the set also retires
+ * the last view's callbacks, even if someone goes back to the same session. Never keep thoughts or call contents.
+ */
+export function openTools(store) {
+    let person;
+    let session;
+    let opened;
+
+    const follow = ({ me, conversationId }) => {
+        if (person !== me?.id || session !== conversationId) {
+            person = me?.id;
+            session = conversationId;
+            opened = new Set();
+        }
+    };
+
+    follow(store.state);
+    store.subscribe(follow);
+
+    return (conversationId, entryId, callId) => {
+        if (person == null || conversationId !== session || entryId == null || !callId) {
+            return;
+        }
+
+        const here = opened;
+        const key = `${entryId}:${callId}`;
+
+        return {
+            open: here.has(key),
+            set(value) {
+                if (value) {
+                    here.add(key);
+                } else {
+                    here.delete(key);
+                }
+            },
+        };
+    };
+}

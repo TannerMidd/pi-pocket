@@ -185,6 +185,41 @@
     background: var(--card);
 }
 
+/* With no module to draw the screen: the words as they are, and the app's own controls. */
+.assistant-plain {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: calc(env(safe-area-inset-top) + 14px) calc(env(safe-area-inset-right) + 16px)
+        calc(env(safe-area-inset-bottom) + 24px) calc(env(safe-area-inset-left) + 16px);
+}
+
+.assistant-plain > header,
+.assistant-plain > footer {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.assistant-plain > header {
+    justify-content: space-between;
+}
+
+.assistant-plain > footer {
+    justify-content: center;
+}
+
+.assistant-plain-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 /* ─── Top bar ────────────────────────────────────────────────────── */
 
 .assistant-top {
@@ -774,6 +809,11 @@ canvas.assistant-line {
     color: var(--muted);
 }
 
+/* The setup and Retry buttons: the row takes no room while it has none. */
+.assistant-notice + .assistant-notice-actions {
+    margin-top: 16px;
+}
+
 .assistant-notice-actions {
     display: flex;
     flex-wrap: wrap;
@@ -864,6 +904,10 @@ canvas.assistant-line {
     justify-self: start;
 }
 
+.assistant-overlay[data-state="no-hush"] .assistant-foot {
+    display: none;
+}
+
 .assistant-hint {
     margin: 0;
     min-height: 1.65em;
@@ -878,7 +922,6 @@ canvas.assistant-line {
 }
 
 .assistant-hold {
-    --lvl: 0;
     width: 72px;
     height: 72px;
     display: grid;
@@ -889,7 +932,7 @@ canvas.assistant-line {
     color: var(--text);
     box-shadow:
         var(--shadow),
-        0 0 0 calc(var(--lvl) * 14px) var(--accent-soft);
+        0 0 0 calc(var(--lvl, 0) * 14px) var(--accent-soft);
     cursor: pointer;
     touch-action: none;
     user-select: none;
@@ -976,23 +1019,30 @@ canvas.assistant-line {
 }
 
 @media (min-width: 700px) {
+    /* The mic keeps the middle: the hint beside it and Stop change while a finger or the pointer is on it. */
     .assistant-foot {
-        flex-direction: row;
-        justify-content: center;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
         gap: 16px;
         padding-bottom: calc(32px + env(safe-area-inset-bottom));
     }
 
     .assistant-foot-controls {
+        grid-column: 2;
+        grid-row: 1;
         width: auto;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 12px;
+        column-gap: 0;
+    }
+
+    .assistant-foot-controls .assistant-stop {
+        margin-left: 12px;
     }
 
     .assistant-foot .assistant-hint {
-        order: 2;
+        grid-column: 3;
+        grid-row: 1;
+        justify-content: start;
+        text-align: start;
     }
 
     .assistant-hold {

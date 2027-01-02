@@ -154,18 +154,7 @@ test("a two-character short name counts only with its family's word in the same 
     assert.deepEqual(modelsNamed(indexed(["I like zeta", "use Z9"]), all, true), []);
 });
 
-test("a model's name, and who pays after on or via, stay in one message", () => {
-    const four = model("acme", "zeta-4o", "Zeta 4o");
-    const all = [four];
-
-    // From the end of one message into the start of the next, they name nothing.
-    for (const messages of [["I like zeta", "4o apps"]]) {
-        assert.deepEqual(modelsNamed(indexed(messages), all, true), [], messages.join(" | "));
-    }
-
-    // In one message, they do.
-    assert.deepEqual(modelsNamed(indexed(["hello", "I like zeta 4o"]), all, true), [four]);
-
+test("the provider after on or via must be in the same message as the model", () => {
     const names: Record<string, string> = { "acme-go": "Acme Go", "kiwi-coding": "Kiwi Coding" };
     const at = Object.keys(names).map((provider) => model(provider, "kiwi-k3", "Kiwi K3"));
     const pays = (messages: string[]) =>
@@ -304,11 +293,9 @@ test("PiP takes its person's bare answer to which provider pays, right after it 
     };
 
     // One word of the name answers nothing.
-    for (const reply of ["Copilot"]) {
-        await ask();
-        await say(app, id, reply);
-        await assert.rejects(app.pip.start(id, z8("hub-copilot")), twice, reply);
-    }
+    await ask();
+    await say(app, id, "Copilot");
+    await assert.rejects(app.pip.start(id, z8("hub-copilot")), twice);
 
     // The provider's whole name, as the person's next message, picks it, and only it.
     await ask();

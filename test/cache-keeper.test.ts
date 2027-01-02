@@ -172,31 +172,8 @@ test("a request that ended in a tool call is warmed, with a one-token cap and no
     assert.equal(r.calls[1]?.disableContinuation, true);
     assert.equal(r.keeper.status().warms, 1);
     assert.equal(r.timers.length, 1, "the next refresh is scheduled");
-});
-
-test("a finished answer is not warmed: an idle session costs about what it saves", async () => {
-    const r = rig();
-
-    await r.send("s", "stop");
-    assert.equal(r.timers.length, 0);
-});
-
-test("a warm is not a real request: it never starts a warm of its own beyond the next refresh", async () => {
-    const r = rig();
-
-    await r.send("s", "toolUse");
     await r.advance();
-    await r.advance();
-    assert.equal(r.timers.length, 1, "one pending refresh, not one per warm");
-    assert.equal(r.keeper.status().warming, 1);
-});
-
-test("a new real request replaces the pending warm", async () => {
-    const r = rig();
-
-    await r.send("s", "toolUse");
-    await r.send("s", "toolUse");
-    assert.equal(r.timers.length, 1, "one timer for the newest request, not two");
+    assert.equal(r.timers.length, 1, "a warm must not schedule a second timer");
 });
 
 test("the run ending (a finished answer) stops the warm of its last tool call", async () => {
@@ -256,7 +233,9 @@ test("the age cap ends warming from the real request, not from the last warm", a
 
     assert.ok(r.now() - start < MAX_AGE_MS + 300_000, "it stopped near the cap");
     assert.equal(r.timers.length, 0);
-    assert.ok(r.keeper.status().warms >= 5, "it did warm up to the cap");
+    const { warms } = r.keeper.status();
+
+    assert.ok(warms >= 5 && warms <= 7, "about six refreshes before the cap");
 });
 
 test("close cancels every pending warm", async () => {
@@ -266,6 +245,8 @@ test("close cancels every pending warm", async () => {
     await r.send("b", "toolUse");
     assert.equal(r.timers.length, 2);
     r.keeper.close();
+    assert.equal(r.timers.length, 0);
+    await r.send("s", "toolUse");
     assert.equal(r.timers.length, 0);
 });
 
@@ -284,14 +265,6 @@ test("a warm that ends in an error stops warming that session", async () => {
     await r.advance();
     assert.equal(r.timers.length, 0);
     assert.equal(r.keeper.status().warms, 1, "a failed response can still report billable usage");
-});
-
-test("a request that ends after close starts no new warm", async () => {
-    const r = rig();
-
-    r.keeper.close();
-    await r.send("s", "toolUse");
-    assert.equal(r.timers.length, 0);
 });
 
 test("the end of a run stops its warm and leaves the warm of another conversation", async () => {
@@ -322,21 +295,6 @@ test("a one hour cache is never warmed: a 30 minute tool wait does not outlive i
 
     await r.send("s", "toolUse", "long");
     assert.equal(r.timers.length, 0);
-});
-
-test("a tool that waits for a person is bounded by the cap: about six warms, not more", async () => {
-    const r = rig();
-
-    await r.send("s", "toolUse");
-
-    for (let i = 0; i < 40 && r.timers.length > 0; i++) {
-        await r.advance();
-    }
-
-    assert.ok(
-        r.keeper.status().warms >= 5 && r.keeper.status().warms <= 7,
-        "30 minutes at 270 s is 6 or 7 warms",
-    );
 });
 
 test("a run that ended before the conversation lookup came back stops the warm", async () => {

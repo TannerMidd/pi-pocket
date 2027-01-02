@@ -1,0 +1,11 @@
+{
+    "title": "Hush",
+    "order": 360,
+    "default": "off",
+    "library": {
+        "group": "Work & safety",
+        "icon": "mic",
+        "line": "Dictate with speech recognised on this server.",
+        "order": 230
+    }
+}

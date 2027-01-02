@@ -1,8 +1,9 @@
-// Assistant mode view: full-screen "Line" voice surface over a receded Pi Pocket workspace, rendered from
-// `assistant-state.js` with the Canvas 2D waveform in `assistant-line.js`.
+// Assistant mode's screen: a full-screen dialog over a receded Pi Pocket workspace, and what stays the app's in it. The
+// `pip` module draws the rest, or this person's own view does (`renderView`, the view `assistant`). The app keeps the
+// dialog with its focus and Back; the mic, with its gestures and the permission behind it; Stop; the way out; and the
+// approval that waits. The state is `assistant-state.js`'s. When no module draws, a plain screen stands in.
 // Leaf module: other modules call into it; it never creates import cycles.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { VoiceLine } from "./assistant-line.js";
 import { createMicGesture } from "./assistant-mic-gesture.js";
 import { shortcutKeys } from "./assistant-shortcut.js";
 import {
@@ -10,9 +11,12 @@ import {
     cancelHold,
     closeAssistant,
     getAssistantState,
+    getOutputLevel,
+    getVoiceLevel,
     handleAssistantBlur,
     handleAssistantKeyDown,
     handleAssistantKeyUp,
+    hasOutputLevel,
     isAssistantOpen,
     isAssistantShortcut,
     latchHold,
@@ -23,13 +27,16 @@ import {
     startHold,
     stopSpeaking,
     subscribeAssistant,
+    subscribeOutputLevel,
+    subscribeVoiceLevel,
 } from "./assistant-state.js";
 import { useBack } from "./back.js";
 import { linkPipSessions, openPip, openPipFullView, pipSessionOf } from "./pip.js";
 import { unlockSpeech } from "./speech.js";
 import { navigate, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
-import { html, Icon, Markdown, usePresence } from "./ui.js";
+import { focusLost, html, Icon, usePresence } from "./ui.js";
+import { renderView, viewKey } from "./views.js";
 
 export {
     assistantEnabled,
@@ -44,52 +51,11 @@ export {
 
 const isTouch = () => matchMedia("(pointer: coarse)").matches;
 
-/** The person's shortcut as key chips, read at each draw so a new choice shows at once. */
-const ShortcutKeys = () =>
-    shortcutKeys().map((key, index) => html`${index > 0 ? " " : ""}<kbd>${key}</kbd>`);
-
-const VISUAL_LABELS = {
-    "no-hush": "Local dictation needed",
-    ready: "Ready",
-    listening: "Listening",
-    transcribing: "Transcribing",
-    thinking: "Thinking",
-    answering: "Answering",
-    speaking: "Speaking",
-    done: "Done",
-    error: "Could not send",
-};
-
-/** What the overlay says without Hush: the owner sets it up in Pocket Models; anyone else asks the owner to. */
+/** What the screen says without Hush: the owner sets it up in Pocket Models; anyone else asks the owner to. */
 const noHushMessage = () =>
     store.state.me?.role === "owner"
         ? "Set up local dictation in Pocket Models to use Assistant mode."
         : "Ask the owner to set up local dictation in Pocket Models.";
-
-function splitWords(text) {
-    const trimmed = String(text ?? "").trim();
-
-    return trimmed === "" ? [] : trimmed.split(/\s+/);
-}
-
-/** Word-by-word live question above the line; keeps word indices stable so Hush corrections replace in place. */
-function LiveWords({ settled, interim, turnId }) {
-    const tokens = [
-        ...splitWords(settled).map((text) => ({ text, partial: false })),
-        ...splitWords(interim).map((text) => ({ text, partial: true })),
-    ];
-
-    return html`<h2 class="assistant-question assistant-words" key=${turnId}>
-        ${tokens.map(
-            (token, index) =>
-                html`${index > 0 ? " " : ""}<span
-                        key=${index}
-                        class=${`assistant-word ${token.partial ? "partial" : ""}`}
-                        >${token.text}</span
-                    >`,
-        )}
-    </h2>`;
-}
 
 /** Space or Enter with no modifier, which presses the focused mic button. */
 const pressesMic = (event) =>
@@ -100,53 +66,129 @@ const pressesMic = (event) =>
     !event.metaKey &&
     !event.getModifierState?.("AltGraph");
 
-function HintContent({ visualState, tapListening }) {
-    if (visualState === "listening") {
-        return tapListening ? "Tap to send" : "Release to send";
-    }
+/** Any Space or Enter let go completes a press of the mic. */
+const pressEnds = (event) => event.key === " " || event.key === "Enter";
 
-    if (visualState === "transcribing") {
-        return "Sending to PiP";
-    }
+const noop = () => {};
 
-    if (visualState === "thinking" || visualState === "answering") {
-        return html`<span class="assistant-desk"><kbd>Esc</kbd> closes</span
-            ><span class="assistant-phone">Tap × to close</span>`;
-    }
+/** How loud the voice and the reply are now, as numbers from 0 to 1: for a drawing. No sound, and none after `end`. */
+function createLevels() {
+    const stops = new Set();
+    let live = true;
 
-    if (visualState === "speaking") {
-        return "Tap or hold to interrupt";
-    }
+    return {
+        end() {
+            live = false;
 
-    if (visualState === "ready") {
-        return html`<span class="assistant-desk"
-                >Tap or hold the mic · hold <${ShortcutKeys} /></span
-            ><span class="assistant-phone">Tap or hold to talk</span>`;
-    }
+            for (const stop of [...stops]) {
+                stop();
+            }
+        },
+        /** For a view: it cannot end them, and hears nothing after the screen goes. */
+        view: Object.freeze({
+            read: () =>
+                Object.freeze({
+                    voice: live ? getVoiceLevel() : 0,
+                    /** Null when what speaks does not say how loud it is. */
+                    speech: live && hasOutputLevel() ? getOutputLevel() : null,
+                }),
+            subscribe(listener) {
+                if (!live || typeof listener !== "function") {
+                    return noop;
+                }
 
-    if (visualState === "error") {
-        return html`<span class="assistant-desk"
-                >Hold <${ShortcutKeys} /> or tap the mic · <kbd>Esc</kbd> closes</span
-            ><span class="assistant-phone">Tap or hold to try again</span>`;
-    }
+                const run = () => {
+                    try {
+                        listener();
+                    } catch (error) {
+                        stop();
+                        console.error("Assistant mode: a level listener failed", error);
+                    }
+                };
 
-    if (visualState === "done") {
-        return html`<span class="assistant-desk"
-                >Hold <${ShortcutKeys} /> or tap the mic · <kbd>Esc</kbd> closes</span
-            ><span class="assistant-phone">Tap or hold to follow up</span>`;
-    }
+                const off = [subscribeVoiceLevel(run), subscribeOutputLevel(run)];
 
-    return null;
+                const stop = () => {
+                    stops.delete(stop);
+                    off.forEach((each) => each());
+                };
+
+                stops.add(stop);
+
+                return stop;
+            },
+        }),
+    };
 }
 
-const markAbove = (box) => box?.classList.toggle("has-above", box.scrollTop > 4);
+/** Send the same words again. It takes the focus as it comes, unless something else in the app has it. */
+function RetryButton({ stage }) {
+    const ref = useRef(null);
+
+    useLayoutEffect(() => {
+        if (focusLost() || stage.current?.contains(document.activeElement)) {
+            ref.current.focus({ preventScroll: true });
+        }
+    }, []);
+
+    return html`<button
+        type="button"
+        ref=${ref}
+        class="button primary assistant-retry"
+        onClick=${retrySend}
+    >
+        Retry
+    </button>`;
+}
+
+function StopButton({ speaking, onStopped }) {
+    const [shown, leaving] = usePresence(speaking || null, 150);
+
+    return (
+        shown &&
+        html`<button
+            type="button"
+            class=${`assistant-stop ${leaving ? "leaving" : ""}`}
+            aria-label="Stop speaking"
+            disabled=${leaving}
+            inert=${leaving || undefined}
+            onClick=${() => {
+                stopSpeaking();
+                onStopped();
+            }}
+        >
+            <${Icon} name="stop" size=${14} />
+            <span>Stop</span>
+        </button>`
+    );
+}
+
+/** What a view must place. Each one draws only when there is something to do with it. */
+const PARTS = ["Close", "Setup", "Retry", "Approval", "Mic", "Stop"];
+
+/** The screen with no module to draw it: the words as plain text, and every control that is the app's. */
+const plainScreen =
+    ({ model, parts }) =>
+    () =>
+        html`<div class="assistant-plain">
+            <header>
+                <b>PiP</b>
+                ${parts.Close()}
+            </header>
+            <div class="assistant-plain-body">
+                <h2>${[model.question.settled, model.question.interim].filter(Boolean).join(" ")}</h2>
+                <p>${model.notice ?? model.activity}</p>
+                <div>${model.answer}</div>
+                ${parts.Setup()}${parts.Retry()}${parts.Approval()}
+            </div>
+            <footer>${parts.Mic()}${parts.Stop()}</footer>
+        </div>`;
 
 function AssistantOverlay({ snap, leaving }) {
     const stageRef = useRef(null);
-    const readingRef = useRef(null);
     const holdRef = useRef(null);
+    const setupRef = useRef(null);
     const micGestureRef = useRef(null);
-    const extRef = useRef(null);
 
     if (micGestureRef.current === null) {
         micGestureRef.current = createMicGesture({
@@ -164,11 +206,10 @@ function AssistantOverlay({ snap, leaving }) {
     }
 
     const micGesture = micGestureRef.current;
-    const retryRef = useRef(null);
     const pipHandoff = useRef(null);
-    const pinned = useRef(true);
     const owner = store.state.me?.role === "owner";
     const [entered, setEntered] = useState(() => motionLevel() === "reduced");
+    const levels = useMemo(createLevels, []);
     const {
         phase,
         turnId,
@@ -188,6 +229,8 @@ function AssistantOverlay({ snap, leaving }) {
         answerAnnouncement,
     } = snap;
 
+    useEffect(() => levels.end, []);
+
     // The entry transitions start on the next frame, so the stage fades in behind the receding app.
     useEffect(() => {
         if (entered) {
@@ -200,15 +243,19 @@ function AssistantOverlay({ snap, leaving }) {
     }, [entered]);
 
     // Focus the stage on touch screens so the mic has no keyboard ring before the first Tab.
-    useLayoutEffect(() => {
+    const focusNow = () => {
         const target =
             phase === "no-hush"
-                ? (extRef.current ?? stageRef.current)
+                ? setupRef.current
                 : phase === "ready" && !isTouch()
-                  ? (holdRef.current ?? stageRef.current)
-                  : stageRef.current;
+                  ? holdRef.current
+                  : null;
 
-        target?.focus({ preventScroll: true });
+        (target ?? stageRef.current)?.focus({ preventScroll: true });
+    };
+
+    useLayoutEffect(() => {
+        focusNow();
 
         const returnTo = snap.returnTo;
         const stage = stageRef.current;
@@ -231,16 +278,10 @@ function AssistantOverlay({ snap, leaving }) {
             });
     }, [snap.openSeq]);
 
-    // Focus follows the phase: Retry on a send error, and back to the stage when a keyboard shortcut starts
-    // listening (so the mic button does not keep a stale focus ring from the ready state).
+    // Back to the stage when a keyboard shortcut starts listening, so the mic button does not keep a stale focus ring
+    // from the ready state.
     useLayoutEffect(() => {
-        if (phase === "error") {
-            const active = document.activeElement;
-
-            if (active === null || active === document.body || stageRef.current?.contains(active)) {
-                retryRef.current?.focus({ preventScroll: true });
-            }
-        } else if (
+        if (
             phase === "listening" &&
             snap.holdSource === "key" &&
             document.activeElement === holdRef.current
@@ -252,24 +293,43 @@ function AssistantOverlay({ snap, leaving }) {
     // Clear any in-flight mic button press if the overlay reopens anew or unmounts.
     useLayoutEffect(() => () => micGesture.reset(), [snap.openSeq]);
 
-    // Reset auto-scroll pin on a fresh turn, and follow streaming output unless the user scrolled up.
-    useLayoutEffect(() => {
-        pinned.current = true;
-
-        if (readingRef.current) {
-            readingRef.current.scrollTop = 0;
-        }
-    }, [turnId]);
+    // Another view took over: a press on the old mic goes on, as the window hears how it ends. Focus stays inside.
+    const drawnBy = viewKey("assistant");
+    const drawn = useRef(drawnBy);
 
     useLayoutEffect(() => {
-        const box = readingRef.current;
+        const changed = drawn.current !== drawnBy;
 
-        if (box && pinned.current && answer.trim() !== "") {
-            box.scrollTop = box.scrollHeight;
+        drawn.current = drawnBy;
+
+        if (changed && !leaving && focusLost()) {
+            focusNow();
+        }
+    }, [drawnBy]);
+    useEffect(() => {
+        // The button hears each of these first while it is there, and a press ends once.
+        const heard = {
+            pointermove: (event) =>
+                micGesture.pointerMove({
+                    pointerId: event.pointerId,
+                    x: event.clientX,
+                    y: event.clientY,
+                }),
+            pointerup: (event) => micGesture.pointerUp({ pointerId: event.pointerId }),
+            pointercancel: (event) => micGesture.pointerCancel({ pointerId: event.pointerId }),
+            keyup: (event) => pressEnds(event) && micGesture.keyUp({ key: event.key }),
+        };
+
+        for (const [name, run] of Object.entries(heard)) {
+            window.addEventListener(name, run);
         }
 
-        markAbove(box);
-    }, [answer, activity, error]);
+        return () => {
+            for (const [name, run] of Object.entries(heard)) {
+                window.removeEventListener(name, run);
+            }
+        };
+    }, []);
 
     const onStageKeyDown = (event) => {
         if (event.key !== "Tab") {
@@ -410,20 +470,22 @@ function AssistantOverlay({ snap, leaving }) {
 
     // Any Space or Enter keyup completes the mic's own press; `micGesture` leaves a shortcut hold alone.
     const onHoldKeyUp = (event) => {
-        if (event.key === " " || event.key === "Enter") {
+        if (pressEnds(event)) {
             event.preventDefault();
             micGesture.keyUp({ key: event.key });
         }
     };
 
     const onHoldBlur = () => {
-        micGesture.keyBlur();
+        // A button that leaves with its view ends no press.
+        if (drawn.current === viewKey("assistant")) {
+            micGesture.keyBlur();
+        }
     };
 
     const hasAnswer = answer.trim() !== "";
-    const showAnswerArea = phase === "thinking" || phase === "speaking" || phase === "done";
+    const answering = phase === "thinking" || phase === "speaking" || phase === "done";
     const visualState = phase === "thinking" && hasAnswer && streaming ? "answering" : phase;
-    const canvasState = leaving ? "exit" : visualState;
     const isReading =
         visualState === "answering" ||
         phase === "speaking" ||
@@ -433,30 +495,120 @@ function AssistantOverlay({ snap, leaving }) {
     const isHolding = isListening && snap.holdSource === "pointer";
     const tapListening = isListening && snap.holdSource === "tap";
     const isOpen = entered && !leaving;
-    const statusLabel = VISUAL_LABELS[visualState] ?? "Assistant";
-
-    const activeApprovalText =
-        approvals.length > 0 ? `Waiting for approval: ${approvals[0].tool}` : "";
-    const activityText =
-        activeApprovalText !== ""
-            ? ""
-            : visualState === "thinking"
-              ? activity || "Thinking"
-              : isReading
-                ? activityDone
-                : "";
-    const activityIsLive = visualState === "thinking" && activeApprovalText === "";
+    const asking = answering && approvals.length > 0 ? approvals[0].tool : null;
     const holdLabel = tapListening
         ? "Tap to send"
         : isListening
           ? "Release to send"
           : phase === "speaking"
             ? "Tap or hold to interrupt"
-            : showAnswerArea
+            : answering
               ? "Tap or hold to follow up"
               : "Tap or hold to talk";
 
-    const [showStop, stopLeaving] = usePresence(phase === "speaking" || null, 150);
+    const describe = () => ({
+        model: {
+            phase,
+            state: leaving ? "exit" : visualState,
+            leaving,
+            reading: isReading,
+            listening: isListening ? (tapListening ? "tap" : "hold") : null,
+            turn: turnId,
+            question: Object.freeze(
+                isListening || phase === "transcribing"
+                    ? { settled, interim }
+                    : { settled: prompt, interim: "" },
+            ),
+            answer: linkPipSessions(answer),
+            streaming,
+            activity: activity ?? "",
+            did: activityDone ?? "",
+            stopped: aborted,
+            notice: phase === "no-hush" ? noHushMessage() : null,
+            error,
+            approval: asking,
+            conversationId: pipId ?? null,
+            keys: Object.freeze([...shortcutKeys()]),
+            levels: levels.view,
+            can: Object.freeze({
+                replay: phase === "done" && snap.canReplay,
+                openPip: answering || phase === "error",
+            }),
+        },
+        actions: {
+            close: closeAssistant,
+            openPip: () => !leaving && openInPip(),
+            replay: () => phase === "done" && snap.canReplay && replaySpokenReply(),
+        },
+        parts: {
+            Close: () => html`<button
+                type="button"
+                class="assistant-close"
+                aria-label="Close Assistant mode"
+                title="Close (Esc)"
+                onClick=${closeAssistant}
+            >
+                <kbd class="assistant-desk">Esc</kbd>
+                <${Icon} name="close" size=${16} />
+            </button>`,
+            Setup: () =>
+                phase === "no-hush" &&
+                html`<button
+                    type="button"
+                    ref=${setupRef}
+                    class=${owner ? "button primary" : "button"}
+                    onClick=${() => {
+                        closeAssistant();
+                        openSheet({ type: "models", focus: "assistant" });
+                    }}
+                >
+                    ${owner ? "Set up dictation" : "See what is set up"}
+                </button>`,
+            Retry: () => phase === "error" && html`<${RetryButton} stage=${stageRef} />`,
+            Approval: () =>
+                asking !== null &&
+                html`<div class="assistant-approval" role="status">
+                    <${Icon} name="shield" size=${14} />
+                    <span>PiP waits for your approval: ${asking}</span>
+                    <button type="button" class="button small" onClick=${reviewInPip}>
+                        Review in PiP
+                    </button>
+                </div>`,
+            Mic: () =>
+                phase !== "no-hush" &&
+                html`<button
+                    type="button"
+                    ref=${holdRef}
+                    class=${`assistant-hold ${isListening ? "active" : ""} ${isHolding ? "pressed" : ""}`}
+                    data-listen-mode=${tapListening ? "tap" : isListening ? "hold" : undefined}
+                    aria-label=${holdLabel}
+                    title=${holdLabel}
+                    aria-pressed=${isListening ? "true" : "false"}
+                    aria-disabled=${holdDisabled ? "true" : undefined}
+                    onTouchStart=${unlockSpeech}
+                    onPointerDown=${onHoldPointerDown}
+                    onPointerMove=${onHoldPointerMove}
+                    onPointerUp=${onHoldPointerUp}
+                    onPointerCancel=${onHoldPointerCancel}
+                    onLostPointerCapture=${onHoldLostCapture}
+                    onKeyDown=${onHoldKeyDown}
+                    onKeyUp=${onHoldKeyUp}
+                    onBlur=${onHoldBlur}
+                    onContextMenu=${(event) => event.preventDefault()}
+                >
+                    <${Icon} name="mic" size=${22} />
+                </button>`,
+            Stop: () => html`<${StopButton}
+                speaking=${phase === "speaking"}
+                onStopped=${() =>
+                    // The button goes away with the speech.
+                    (isTouch() ? stageRef.current : holdRef.current)?.focus({
+                        preventScroll: true,
+                    })}
+            />`,
+        },
+        required: PARTS,
+    });
 
     return html`<div
         class=${`assistant-overlay ${isOpen ? "is-open" : ""} ${leaving ? "leaving" : ""} ${isReading ? "is-reading" : ""} ${isListening ? "is-listening" : ""}`}
@@ -473,6 +625,7 @@ function AssistantOverlay({ snap, leaving }) {
             aria-modal="true"
             aria-label="Assistant mode"
             onKeyDown=${onStageKeyDown}
+            onClick=${openAnswerLink}
         >
             <div class="assistant-sr" role="status" aria-live="polite" aria-atomic="true">
                 ${stateAnnouncement}
@@ -480,225 +633,7 @@ function AssistantOverlay({ snap, leaving }) {
             <div class="assistant-sr" aria-live="polite" aria-atomic="true">
                 ${answerAnnouncement}
             </div>
-
-            <header class="assistant-top">
-                <div class="assistant-who">
-                    <b>PiP</b>
-                    <span class="assistant-state-label">${statusLabel}</span>
-                </div>
-                <div class="assistant-top-actions">
-                    ${
-                        phase === "done" &&
-                        snap.canReplay &&
-                        html`<button
-                            type="button"
-                            class="assistant-top-action assistant-replay"
-                            onClick=${replaySpokenReply}
-                        >
-                            Play reply
-                        </button>`
-                    }
-                    ${
-                        showAnswerArea &&
-                        html`<button
-                            type="button"
-                            class="assistant-top-action assistant-open-pip"
-                            onClick=${openInPip}
-                        >
-                            Open in PiP
-                        </button>`
-                    }
-                    <button
-                        type="button"
-                        class="assistant-close"
-                        aria-label="Close Assistant mode"
-                        title="Close (Esc)"
-                        onClick=${closeAssistant}
-                    >
-                        <kbd class="assistant-desk">Esc</kbd>
-                        <${Icon} name="close" size=${16} />
-                    </button>
-                </div>
-            </header>
-
-            <div class="assistant-spacer" aria-hidden="true"></div>
-
-            <div class="assistant-col">
-                ${
-                    phase === "no-hush"
-                        ? html`<h2 class="assistant-question">Local dictation needed</h2>`
-                        : phase === "ready"
-                          ? html`<h2 class="assistant-question is-placeholder">
-                                Tap or hold to talk to PiP
-                            </h2>`
-                          : phase === "listening" || phase === "transcribing"
-                            ? html`<${LiveWords}
-                                  settled=${settled}
-                                  interim=${interim}
-                                  turnId=${turnId}
-                              />`
-                            : html`<${LiveWords} settled=${prompt} interim="" turnId=${turnId} />`
-                }
-            </div>
-
-            <${VoiceLine} visualState=${canvasState} holdRef=${holdRef} />
-
-            <div
-                class="assistant-reading"
-                ref=${readingRef}
-                onScroll=${(event) => {
-                    const box = event.currentTarget;
-
-                    pinned.current = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
-                    markAbove(box);
-                }}
-            >
-                <div class="assistant-col">
-                    ${
-                        phase === "no-hush"
-                            ? html`<div class="assistant-notice">
-                                  <p class="assistant-notice-text">${noHushMessage()}</p>
-                                  <div class="assistant-notice-actions">
-                                      <button
-                                          type="button"
-                                          ref=${extRef}
-                                          class=${owner ? "button primary" : "button"}
-                                          onClick=${() => {
-                                              closeAssistant();
-                                              openSheet({ type: "models", focus: "assistant" });
-                                          }}
-                                      >
-                                          ${owner ? "Set up dictation" : "See what is set up"}
-                                      </button>
-                                  </div>
-                              </div>`
-                            : phase === "error"
-                              ? html`<div class="assistant-notice">
-                                    <p class="assistant-activity is-error">
-                                        <span class="assistant-error">${error}</span>
-                                    </p>
-                                    <div class="assistant-notice-actions">
-                                        <button
-                                            type="button"
-                                            ref=${retryRef}
-                                            class="button primary assistant-retry"
-                                            onClick=${retrySend}
-                                        >
-                                            Retry
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="button ghost assistant-open-pip"
-                                            onClick=${openInPip}
-                                        >
-                                            Open in PiP
-                                        </button>
-                                    </div>
-                                </div>`
-                              : showAnswerArea &&
-                                html`<p
-                                        class=${`assistant-activity ${activityText === "" ? "off" : ""} ${activityIsLive ? "" : "done"}`}
-                                    >
-                                        <span class=${activityIsLive ? "shimmer" : ""}
-                                            >${activityText}</span
-                                        >
-                                    </p>
-                                    <article
-                                        class=${`assistant-answer ${streaming ? "is-streaming" : ""}`}
-                                        onClick=${openAnswerLink}
-                                    >
-                                        ${
-                                            hasAnswer
-                                                ? html`<div
-                                                      class="assistant-answer-enter"
-                                                      key=${`ans-${turnId}`}
-                                                  >
-                                                      <${Markdown}
-                                                          text=${linkPipSessions(answer)}
-                                                          cache=${!streaming}
-                                                          conversationId=${pipId}
-                                                      />
-                                                  </div>`
-                                                : null
-                                        }
-                                        ${aborted && html`<p class="assistant-meta">Stopped</p>`}
-                                        ${
-                                            error !== null &&
-                                            html`<p class="assistant-error">${error}</p>`
-                                        }
-                                        ${
-                                            approvals.length > 0 &&
-                                            html`<div class="assistant-approval" role="status">
-                                                <${Icon} name="shield" size=${14} />
-                                                <span>
-                                                    PiP waits for your approval: ${approvals[0].tool}
-                                                </span>
-                                                <button
-                                                    type="button"
-                                                    class="button small"
-                                                    onClick=${reviewInPip}
-                                                >
-                                                    Review in PiP
-                                                </button>
-                                            </div>`
-                                        }
-                                    </article>`
-                    }
-                </div>
-            </div>
-
-            ${
-                phase !== "no-hush" &&
-                html`<footer class="assistant-foot">
-                    <p class="assistant-hint">
-                        <${HintContent} visualState=${visualState} tapListening=${tapListening} />
-                    </p>
-                    <div class="assistant-foot-controls">
-                        <button
-                            type="button"
-                            ref=${holdRef}
-                            class=${`assistant-hold ${isListening ? "active" : ""} ${isHolding ? "pressed" : ""}`}
-                            data-listen-mode=${tapListening ? "tap" : isListening ? "hold" : undefined}
-                            aria-label=${holdLabel}
-                            title=${holdLabel}
-                            aria-pressed=${isListening ? "true" : "false"}
-                            aria-disabled=${holdDisabled ? "true" : undefined}
-                            onTouchStart=${unlockSpeech}
-                            onPointerDown=${onHoldPointerDown}
-                            onPointerMove=${onHoldPointerMove}
-                            onPointerUp=${onHoldPointerUp}
-                            onPointerCancel=${onHoldPointerCancel}
-                            onLostPointerCapture=${onHoldLostCapture}
-                            onKeyDown=${onHoldKeyDown}
-                            onKeyUp=${onHoldKeyUp}
-                            onBlur=${onHoldBlur}
-                            onContextMenu=${(event) => event.preventDefault()}
-                        >
-                            <${Icon} name="mic" size=${22} />
-                        </button>
-                        ${
-                            showStop &&
-                            html`<button
-                                type="button"
-                                class=${`assistant-stop ${stopLeaving ? "leaving" : ""}`}
-                                aria-label="Stop speaking"
-                                disabled=${stopLeaving}
-                                inert=${stopLeaving || undefined}
-                                onClick=${() => {
-                                    stopSpeaking();
-                                    // The button goes away with the speech.
-                                    (isTouch() ? stageRef.current : holdRef.current)?.focus({
-                                        preventScroll: true,
-                                    });
-                                }}
-                            >
-                                <${Icon} name="stop" size=${14} />
-                                <span>Stop</span>
-                            </button>`
-                        }
-                    </div>
-                </footer>`
-            }
+            ${renderView("assistant", () => plainScreen(describe())(), describe)}
         </section>
     </div>`;
 }
@@ -770,6 +705,7 @@ export function AssistantHost() {
 
     return useMemo(
         () => (active ? html`<${AssistantOverlay} snap=${active} leaving=${leaving} />` : null),
-        [active, leaving],
+        // Another view takes over at once, also while nothing is said.
+        [active, leaving, viewKey("assistant")],
     );
 }

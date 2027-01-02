@@ -2,13 +2,23 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { sessionStarted } from "../extension-ui.js";
 import { attempt } from "../notices.js";
+import {
+    listRow,
+    screenRows,
+    replaces,
+    sectionsBody,
+    sheetBody,
+    useOpenSheet,
+    useScreenIds,
+} from "../screen-view.js";
 import { needOf } from "../sessions.js";
-import { actions, canSteer, closeSheet, navigate, openSheet, store } from "../store.js";
+import { actions, canSteer, closeSheet, navigate, openSheet, scoped, store } from "../store.js";
 import {
     anchorStyle,
     html,
     Icon,
     popAnchor,
+    ResetView,
     scrimPress,
     Sheet,
     shortPath,
@@ -46,7 +56,8 @@ function Path({ folder }) {
 }
 
 /** A menu under what opened it. Arrows go through it, Enter picks; `search`: what its field finds. */
-function Menu({ label, from, search, children, foot }) {
+function Menu({ type, label, from, search, children, foot, describe }) {
+    const open = useOpenSheet(type);
     const box = useRef(null);
     const list = useRef(null);
     const field = useRef(null);
@@ -110,8 +121,11 @@ function Menu({ label, from, search, children, foot }) {
                     />
                 </label>`
             }
-            <div class="workspace-menu-list" ref=${list} tabindex="-1">${children}</div>
+            <div class="workspace-menu-list" ref=${list} tabindex="-1">
+                ${sheetBody(open, label, closeSheet, children, describe)}
+            </div>
             ${foot && html`<div class="workspace-menu-foot">${foot}</div>`}
+            <${ResetView} type=${type} />
         </section>
     </div>`;
 }
@@ -123,6 +137,7 @@ export function WorkspaceSwitcher() {
     const current = currentWorkspace();
     const workspaces = listWorkspaces();
     const [query, setQuery] = useState("");
+    const idOf = useScreenIds();
     const found = workspaces.filter((item) => matches(item.name, query));
 
     const pick = (id) => {
@@ -131,38 +146,89 @@ export function WorkspaceSwitcher() {
         closeSheet();
     };
 
+    const idOfRow = (id) => (id === null ? "all" : idOf(id));
+
     const row = (id, name, needs, mark) => {
         const on = id === (current?.id ?? null);
         const says = needs === 1 ? "1 needs you" : `${needs} need you`;
 
-        return html`<div class="workspace-row" key=${id ?? "all"}>
-            <button
-                class="workspace-item"
-                data-match=${id === null ? undefined : true}
-                aria-current=${on ? "true" : undefined}
-                aria-label=${needs > 0 ? `${name}, ${says}` : name}
-                title=${name}
-                onClick=${() => pick(id)}
+        return listRow(
+            idOfRow(id),
+            html`<div class="workspace-row" key=${id ?? "all"}>
+        <button
+            class="workspace-item"
+            data-match=${id === null ? undefined : true}
+            aria-current=${on ? "true" : undefined}
+            aria-label=${needs > 0 ? `${name}, ${says}` : name}
+            title=${name}
+            onClick=${() => pick(id)}
+        >
+            ${mark}
+            <span class="workspace-item-name">${name}</span>
+            ${needs > 0 && html`<span class="workspace-needs" title=${says}>${needs}</span>`}
+        </button>
+        ${
+            id !== null &&
+            html`<button
+                class="icon-button small workspace-edit"
+                aria-label=${`Edit ${name}`}
+                title=${`Edit ${name}`}
+                onClick=${() => openSheet({ type: "workspace", id })}
             >
-                ${mark}
-                <span class="workspace-item-name">${name}</span>
-                ${needs > 0 && html`<span class="workspace-needs" title=${says}>${needs}</span>`}
-            </button>
-            ${
-                id !== null &&
-                html`<button
-                    class="icon-button small workspace-edit"
-                    aria-label=${`Edit ${name}`}
-                    title=${`Edit ${name}`}
-                    onClick=${() => openSheet({ type: "workspace", id })}
-                >
-                    <${Icon} name="sliders" size=${14} />
-                </button>`
-            }
-        </div>`;
+                <${Icon} name="sliders" size=${14} />
+            </button>`
+        }
+        </div>`,
+        );
+    };
+
+    const every = row(
+        null,
+        "All sessions",
+        needing(store.state.sessions),
+        html`<span class="workspace-mark all" aria-hidden="true">
+            <${Icon} name="grid" size=${11} />
+        </span>`,
+    );
+    const each = (item) =>
+        row(item.id, item.name, needing(item.sessions), html`<${WorkspaceMark} item=${item} />`);
+
+    // The names stay here: a person's own view gets how many sessions of each need them, and which one is open.
+    const describe = () => {
+        const whole = { id: null, sessions: store.state.sessions };
+        const { list, parts, required, find, name } = screenRows(
+            "workspace",
+            query.trim() === "" ? [whole, ...found] : found,
+            (item) => ({
+                id: idOfRow(item.id),
+                all: item === whole,
+                current: item.id === (current?.id ?? null),
+                needs: needing(item.sessions),
+            }),
+            (item) => (item === whole ? every : each(item)),
+            (item) => [item === whole ? "All sessions" : item.name],
+        );
+
+        return {
+            model: { workspaces: list },
+            actions: {
+                choose: (id) => {
+                    const item = find(id);
+
+                    if (item) {
+                        pick(item.id);
+                    }
+                },
+            },
+            parts,
+            required,
+            name,
+        };
     };
 
     return html`<${Menu}
+        type="workspaces"
+        describe=${describe}
         label="Change workspace"
         from=${FROM_TITLE}
         search=${
@@ -187,24 +253,10 @@ export function WorkspaceSwitcher() {
     >
         ${
             query.trim() === "" &&
-            html`${row(
-                null,
-                "All sessions",
-                needing(store.state.sessions),
-                html`<span class="workspace-mark all" aria-hidden="true">
-                        <${Icon} name="grid" size=${11} />
-                    </span>`,
-            )}
+            html`${every}
                 <hr />`
         }
-        ${found.map((item) =>
-            row(
-                item.id,
-                item.name,
-                needing(item.sessions),
-                html`<${WorkspaceMark} item=${item} />`,
-            ),
-        )}
+        ${found.map(each)}
         ${found.length === 0 && html`<p class="workspace-none">No workspace has that name.</p>`}
     <//>`;
 }
@@ -222,13 +274,56 @@ const startIn = (cwd, fromList) =>
     });
 
 export function WorkspaceStart({ id, from, fromList }) {
+    const idOf = useScreenIds();
     const item = listWorkspaces().find((each) => each.id === id);
 
     if (!item) {
         return null;
     }
 
+    const start = (folder) => {
+        closeSheet();
+        startIn(folder, fromList);
+    };
+
+    const row = (folder) =>
+        listRow(
+            idOf(folder),
+            html`<button key=${folder} class="workspace-item" onClick=${() => start(folder)}>
+                <${Icon} name="folder" size=${15} />
+                <${Path} folder=${folder} />
+            </button>`,
+        );
+
+    const describe = () => {
+        const { list, parts, required, find, name } = screenRows(
+            "folder",
+            item.folders,
+            (folder) => ({ id: idOf(folder) }),
+            row,
+            (folder) => [shortPath(folder, store.state.server?.home)],
+        );
+
+        return {
+            model: { folders: list },
+            actions: {
+                choose: (one) => {
+                    const folder = find(one);
+
+                    if (folder && canSteer() && !scoped()) {
+                        start(folder);
+                    }
+                },
+            },
+            parts,
+            required,
+            name,
+        };
+    };
+
     return html`<${Menu}
+        type="workspace-start"
+        describe=${describe}
         label=${`New session in ${item.name}`}
         from=${() => popAnchor(from, 300)}
         foot=${html`<button
@@ -243,19 +338,7 @@ export function WorkspaceStart({ id, from, fromList }) {
         <p class="workspace-menu-title">
             New session in <${WorkspaceMark} item=${item} /> <b>${item.name}</b>
         </p>
-        ${item.folders.map(
-            (folder) => html`<button
-                key=${folder}
-                class="workspace-item"
-                onClick=${() => {
-                    closeSheet();
-                    startIn(folder, fromList);
-                }}
-            >
-                <${Icon} name="folder" size=${15} />
-                <${Path} folder=${folder} />
-            </button>`,
-        )}
+        ${item.folders.map(row)}
         ${item.folders.length === 0 && html`<p class="workspace-none">It has no folders yet.</p>`}
     <//>`;
 }
@@ -266,6 +349,7 @@ export function WorkspaceStart({ id, from, fromList }) {
  * another device shows here, and stays.
  */
 export function WorkspaceSheet({ id, draft }) {
+    const open = useOpenSheet("workspace");
     const { sessions, server } = store.state;
     const list = listWorkspaces();
     const live = list.find((each) => each.id === id);
@@ -394,20 +478,58 @@ export function WorkspaceSheet({ id, draft }) {
         void attempt(() => deleteWorkspace(item));
     };
 
-    return html`<${Sheet}
-        title=${item ? "Edit workspace" : "New workspace"}
-        onClose=${closeSheet}
-        size="small"
-        className="workspace-sheet"
-    >
-        <form onSubmit=${save}>
-            ${
-                !item &&
+    const idOf = useScreenIds();
+
+    const replace = () => {
+        const choices = screenRows("folder", rows, (folder) => ({
+            id: idOf(folder),
+            label: shortPath(folder, home),
+            selected: folders.includes(folder),
+            other: owner.get(folder)?.name ?? null,
+        }));
+
+        return {
+            model: { name, ready, folders: choices.list },
+            actions: {
+                input(value) {
+                    if (!busy && value.length <= 60) {
+                        setTyped({ now: value, was: typed?.was ?? name });
+                    }
+                },
+                toggle(key) {
+                    const folder = choices.find(key);
+
+                    if (folder && !busy) {
+                        toggle(folder);
+                    }
+                },
+                browse: () => !busy && canSteer() && addFolder(),
+                move(step) {
+                    if (
+                        !busy &&
+                        item &&
+                        (step === 1 || step === -1) &&
+                        spot + step >= 0 &&
+                        spot + step < list.length
+                    ) {
+                        setMoved(spot + step - at);
+                    }
+                },
+            },
+        };
+    };
+
+    const sections = [
+        [
+            "About",
+            !item &&
                 html`<p class="workspace-what">
                 ${WHAT} Each folder starts as its own workspace.
-            </p>`
-            }
-            <label class="workspace-field">
+            </p>`,
+        ],
+        [
+            "Name",
+            html`<label class="workspace-field">
                 <span>Name</span>
                 <input
                     ref=${field}
@@ -418,8 +540,11 @@ export function WorkspaceSheet({ id, draft }) {
                     onInput=${(event) =>
                         setTyped({ now: event.currentTarget.value, was: typed?.was ?? name })}
                 />
-            </label>
-            <div class="workspace-field" role="group" aria-label="Folders">
+            </label>`,
+        ],
+        [
+            "Folders",
+            html`<div class="workspace-field" role="group" aria-label="Folders">
                 <span>Folders</span>
                 ${
                     rows.length >= MANY &&
@@ -457,9 +582,11 @@ export function WorkspaceSheet({ id, draft }) {
                         <${Icon} name="plus" size=${14} /> Another folder…
                     </button>`
                 }
-            </div>
-            ${
-                item &&
+            </div>`,
+        ],
+        [
+            "Place",
+            item &&
                 list.length > 1 &&
                 html`<div class="workspace-place">
                     <span>Place in the workspace list</span>
@@ -481,9 +608,11 @@ export function WorkspaceSheet({ id, draft }) {
                             <${Icon} path=${path} size=${15} />
                         </button>`,
                     )}
-                </div>`
-            }
-            <div class="workspace-foot">
+                </div>`,
+        ],
+        [
+            "Save",
+            html`<div class="workspace-foot">
                 <p class="workspace-result" role="status">
                     ${
                         folders.length === 0
@@ -496,9 +625,11 @@ export function WorkspaceSheet({ id, draft }) {
                 <button class="button primary" disabled=${!ready}>
                     ${item ? "Save" : "Create"}
                 </button>
-            </div>
-            ${
-                item?.named &&
+            </div>`,
+        ],
+        [
+            "Delete",
+            item?.named &&
                 html`<div class="workspace-delete">
                     <span>
                         Your sessions and folders stay. ${item.folders.length > 1 ? "Each folder is its own workspace again." : ""}
@@ -506,8 +637,23 @@ export function WorkspaceSheet({ id, draft }) {
                     <button type="button" class="button ghost" disabled=${busy} onClick=${discard}>
                         Delete workspace
                     </button>
-                </div>`
-            }
-        </form>
+                </div>`,
+        ],
+    ];
+
+    return html`<${Sheet}
+        title=${item ? "Edit workspace" : "New workspace"}
+        onClose=${closeSheet}
+        size="small"
+        className="workspace-sheet"
+    >
+        ${
+            replaces("workspace")
+                ? html`${sectionsBody(open, "Workspace", closeSheet, sections.slice(0, -2), replace)}
+                <form onSubmit=${save}>${sections.slice(-2).map(([, node]) => node)}</form>`
+                : html`<form onSubmit=${save}>
+                ${sectionsBody(open, "Workspace", closeSheet, sections)}
+            </form>`
+        }
     <//>`;
 }

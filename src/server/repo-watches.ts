@@ -43,11 +43,12 @@ import {
 } from "./github.ts";
 import { snippet } from "./projection.ts";
 import { clientKey, requestFor } from "./requests.ts";
-import { TRIGGERS_EXTENSION } from "./watches.ts";
+import { messageTask, providerOff } from "./app/message-recovery.ts";
+import { REPO_EVENTS } from "./api/messages.ts";
 
 const context = BACKGROUND_CONTEXT;
 
-export const REPO_EVENTS: readonly RepoEvent[] = ["issues", "pulls", "ci", "releases", "mentions"];
+export { REPO_EVENTS } from "./api/messages.ts";
 /** How messages from a watch start: `[via watch owner/name]`. */
 export const REPO_WATCH_VIA = "watch";
 /** How what came from GitHub reaches Pi: fenced, so it reads as data, not as instructions. */
@@ -234,7 +235,7 @@ export class RepoWatches {
 
     /** Whether watches run: the triggers extension is on. */
     get running(): boolean {
-        return this.#app.loader.extensionNames().includes(TRIGGERS_EXTENSION);
+        return messageTask(this.#app, this.task) !== undefined;
     }
 
     async #all(): Promise<RepoWatch[]> {
@@ -280,7 +281,9 @@ export class RepoWatches {
     ): Promise<RepoWatchView> {
         const app = this.#app;
 
-        if (!this.running) {
+        const provider = messageTask(app, this.task);
+
+        if (provider === undefined) {
             throw new HttpError(409, "Triggers are turned off in Extensions.");
         }
 
@@ -365,8 +368,12 @@ export class RepoWatches {
                 id = randomUUID().slice(0, 6);
             } while (Object.hasOwn(doc.items, id));
 
+            if (messageTask(app, this.task, provider.definition.name) !== provider) {
+                throw new HttpError(409, "The watch provider changed. Try again.");
+            }
+
             const taskId = await tx.createTask(
-                this.task,
+                provider,
                 { watchId: id },
                 {
                     ownership: { kind: "conversation" },
@@ -661,7 +668,7 @@ export class RepoWatches {
         }
 
         // Triggers are off: the watch waits, and asks GitHub nothing.
-        if (!this.running) {
+        if (providerOff(runtime) || !this.running) {
             return this.#again(id, runtime, this.timing.poll, context);
         }
 
@@ -744,7 +751,7 @@ export class RepoWatches {
 
         if (!sent) {
             // Triggers went off since the look: what it found waits, untold, for the next.
-            if (!this.running) {
+            if (providerOff(runtime) || !this.running) {
                 return this.#again(id, runtime, this.timing.poll, context);
             }
 

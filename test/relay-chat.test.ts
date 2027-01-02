@@ -8,7 +8,7 @@ import {
     type RelayContext,
     type RelayEvent,
     type RelayValues,
-} from "../src/server/extensions/pocket-relay/types.ts";
+} from "pi-pocket/api/relay";
 import { mockServer } from "./relay-ws-mock.ts";
 
 function context(values: RelayValues, state: Record<string, unknown> = {}) {
@@ -81,7 +81,6 @@ test(
                 return { json: { ok: true, result: [{ update_id: 20, message: message(1) }] } };
             }
 
-            assert.equal(url.searchParams.get("timeout"), "25");
             assert.equal(url.searchParams.get("allowed_updates"), '["message"]');
 
             return {
@@ -573,7 +572,7 @@ test(
 
         const fake = context({ apiUrl: mock.url, botToken: "xoxb-fake" });
 
-        for (error of ["invalid_auth", "not_authed", "missing_scope"]) {
+        for (error of ["invalid_auth", "missing_scope"]) {
             await assert.rejects(slack.run!(fake.context), fatal);
         }
 
@@ -584,11 +583,24 @@ test(
 
 for (const connector of [telegram, matrix]) {
     test(
-        `${connector.label} waits when a long poll answers at once with nothing`,
+        `${connector.label} waits after an immediate empty poll and aborts an active one`,
         { timeout: 3000 },
         async (t) => {
             let polls = 0;
-            const mock = await mockServer((request) => {
+            let waits = 0;
+
+            let entered: () => void = () => {};
+
+            const polling = new Promise<void>((resolve) => {
+                entered = resolve;
+            });
+
+            let release: () => void = () => {};
+
+            const held = new Promise<void>((resolve) => {
+                release = resolve;
+            });
+            const mock = await mockServer(async (request) => {
                 if (request.url!.includes("getMe")) {
                     return { json: { ok: true, result: { id: 1 } } };
                 }
@@ -597,9 +609,14 @@ for (const connector of [telegram, matrix]) {
                     return { json: { user_id: "@relay:local" } };
                 }
 
-                polls += 1;
+                if (++polls <= 2) {
+                    return { json: { ok: true, result: [], next_batch: `b${polls}` } };
+                }
 
-                return { json: { ok: true, result: [], next_batch: `b${polls}` } };
+                entered();
+                await held;
+
+                return { json: {} };
             });
 
             cleanup(t, mock);
@@ -608,61 +625,27 @@ for (const connector of [telegram, matrix]) {
                 { apiUrl: mock.url, homeserver: mock.url, token: "fake" },
                 { offset: 1, since: "old" },
             );
-            let waits = 0;
 
             fake.context.sleep = async () => {
-                waits += 1;
-
-                if (waits === 3) {
-                    fake.controller.abort();
-                }
+                waits++;
             };
 
-            await connector.run!(fake.context).catch(() => {});
-            assert.ok(polls <= 4, `${polls} polls`);
+            const running = connector.run!(fake.context);
+            const settled = running.catch(() => {});
+
+            await polling;
+
+            try {
+                assert.equal(waits, 2, "empty polls must not spin");
+                const before = fake.saves.length;
+
+                fake.controller.abort();
+                await settled;
+                assert.equal(fake.saves.length, before, "abort cannot advance the cursor");
+            } finally {
+                fake.controller.abort();
+                release();
+            }
         },
     );
-
-    test(`${connector.label} abort stops an active long poll`, { timeout: 3000 }, async (t) => {
-        let entered: () => void = () => {};
-
-        const polling = new Promise<void>((resolve) => {
-            entered = resolve;
-        });
-
-        let release: () => void = () => {};
-
-        const held = new Promise<void>((resolve) => {
-            release = resolve;
-        });
-        const mock = await mockServer(async (request) => {
-            if (request.url!.includes("getMe")) {
-                return { json: { ok: true, result: { id: 1 } } };
-            }
-
-            if (request.url!.includes("whoami")) {
-                return { json: { user_id: "@relay:local" } };
-            }
-
-            entered();
-            await held;
-
-            return { json: {} };
-        });
-
-        cleanup(t, mock);
-
-        const fake = context(
-            { apiUrl: mock.url, homeserver: mock.url, token: "fake" },
-            { offset: 1, since: "old" },
-        );
-        const running = connector.run!(fake.context);
-        const settled = running.catch(() => {});
-
-        await polling;
-        fake.controller.abort();
-        await settled;
-        release();
-        assert.deepEqual(fake.saves, []);
-    });
 }

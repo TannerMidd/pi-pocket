@@ -1,5 +1,8 @@
 // A widget in the chat: its preview where Pi made or opened it, growing while Pi writes it, and a line where Pi changed
 // it. A click opens it in the place the person had it.
+import { renderView } from "./views.js";
+import { featureOn } from "./store-state.js";
+import { canAskForWidget } from "./media.js";
 import { actions } from "./actions.js";
 import { navigate, store } from "./store.js";
 import { useState } from "preact/hooks";
@@ -27,35 +30,48 @@ export function WidgetCard({ call, result }) {
         (each) => !each.folded && (each.id === thing || each.id === `draft:${call.id}`),
     );
 
-    if (!thing) {
-        const source = store.state.widgetDraft?.callId === call.id && store.state.widgetDraft.html;
+    const { widgetDraft, conversationId, me } = store.state;
+    const parts = {};
 
-        return html`<div class="widget-card">
-            ${
-                action === "make" &&
-                source &&
-                !beside &&
-                html`<${ScaledPage}>
-                    <${InertPage} source=${source} title=${name} />
-                <//>`
-            }
-            <span class="widget-card-line muted">
-                <span class="widget-name">${name}</span>
-                ${action === "make" ? "making…" : "changing…"}
-            </span>
-        </div>`;
+    if (!beside && (action === "make" || action === "open")) {
+        if (thing) {
+            parts.Preview = () =>
+                html`<${WidgetThumb} id=${thing} version=${details.version} name=${name} />`;
+        } else if (action === "make" && widgetDraft?.callId === call.id && widgetDraft.html) {
+            parts.Preview = () => html`<${ScaledPage}>
+                <${InertPage} source=${widgetDraft.html} title=${name} />
+            <//>`;
+        }
     }
 
-    const preview = (action === "make" || action === "open") && !beside;
+    const open = () => {
+        if (
+            thing &&
+            me &&
+            store.state.me?.id === me.id &&
+            store.state.me.role === me.role &&
+            store.state.conversationId === conversationId
+        ) {
+            openThisWidget(thing);
+        }
+    };
 
-    return html`<button class="widget-card widget-open" onClick=${() => openThisWidget(thing)}>
-        ${preview && html`<${WidgetThumb} id=${thing} version=${details.version} name=${name} />`}
-        <span class="widget-card-line">
-            <${Icon} name="widget" size=${14} />
-            <span class="widget-name">${name}</span>
-            ${(action === "edit" || action === "write") && html`<span class="muted">changed</span>`}
-        </span>
-    </button>`;
+    const model = {
+        available: featureOn("things"),
+        conversationId,
+        id: thing,
+        name,
+        making: !thing && action === "make",
+        changed: action === "edit" || action === "write",
+    };
+    const plain = () =>
+        thing ? html`<button class="link" onClick=${open}>${name}</button>` : name;
+
+    return renderView("core:widget-card", plain, () => ({
+        model,
+        parts,
+        actions: { open: thing ? open : undefined },
+    }));
 }
 
 /** The page that Pi writes now, as far as it is written, with nothing run. */
@@ -75,13 +91,19 @@ export function ChangeWidget({ id, name, onDone }) {
     const [words, setWords] = useState("");
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
-    const { conversationId, view } = store.state;
+    const { conversationId, view, me } = store.state;
     const where = conversationId === null ? "a new session" : view.conversation?.title;
 
     const send = async (event) => {
         event.preventDefault();
 
-        if (!words.trim() || busy) {
+        if (
+            !words.trim() ||
+            busy ||
+            !canAskForWidget() ||
+            store.state.me?.id !== me?.id ||
+            store.state.conversationId !== conversationId
+        ) {
             return;
         }
 
@@ -91,6 +113,16 @@ export function ChangeWidget({ id, name, onDone }) {
         try {
             if (store.state.conversationId === null) {
                 const created = await actions.createSession(store.state.server?.defaultCwd);
+
+                if (
+                    store.state.me?.id !== me.id ||
+                    store.state.conversationId !== null ||
+                    !canAskForWidget()
+                ) {
+                    setBusy(false);
+
+                    return;
+                }
 
                 navigate(created.id);
             }

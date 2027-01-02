@@ -20,11 +20,13 @@ import {
     parseCodemodeSource,
 } from "@earendil-works/pi-codemode";
 import {
+    defineDoc,
     defineExtension,
     defineTool,
     type Extension,
     type HookApi,
     type JsonObject,
+    type NestedToolExecutionResult,
     section,
     type ToolDiagnostic,
     type ToolExecutionApi,
@@ -36,9 +38,8 @@ import {
     wrapTool,
 } from "@earendil-works/pi-durable";
 import { TOOL_SEARCH_TOOL_NAME } from "@earendil-works/pi-durable/tool-search";
-import { CodemodeStoreDoc } from "../docs.ts";
-import { describe } from "../errors.ts";
-import type { ExtensionWeb, PocketHost } from "../host.ts";
+import type { Host, ToolOptions, Web } from "pi-pocket";
+import { describe } from "pi-pocket/api/errors";
 
 export const CODEMODE_TOOL = "codemode";
 /** Output budget of a script, in estimated tokens (4 characters each), unless its options line sets another. */
@@ -56,7 +57,7 @@ const MAX_SCRIPT_APPROVALS = 20;
 const INLINE_BUDGET = 3_000 * CHARS_PER_TOKEN;
 /**
  * Declared in Only mode too: tool search loads waiting tools. The cards of `artifact`, `ask`, and `memory` read their
- * call's details, and a script's nested call keeps its details to itself. `ui` and `antigravity` can wait for a person,
+ * call's details, and a script's nested call keeps its details to itself. `ui`, `antigravity`, and `apply_customization` can wait for a person,
  * so tool search loads them for direct calls.
  */
 const DECLARED = new Set([
@@ -69,14 +70,27 @@ const DECLARED = new Set([
     "write_plan",
     "ui",
     "antigravity",
+    "apply_customization",
 ]);
 const ONLY_GUIDE = `Your other tools are not declared. Call them only from a codemode script: \`await tools.<name>({ ...args })\`. Where this prompt says to use one of them, call it from a script. Use one script to batch independent calls (Promise.allSettled), chain them, or filter large output.`;
 
-const DESCRIPTION = `Run JavaScript that calls your other tools: raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox, where top-level \`await\` and \`return\` work. No Node, file system, network, or timers.
+const DESCRIPTION = `Run JavaScript that calls your other tools: raw JavaScript (not JSON, no code fence), as an async function body in a QuickJS sandbox. Top-level \`await\` and \`return\` work. No Node, file system, network, or timers.
 - \`await tools.<name>({ ...args })\` takes a tool's usual arguments and resolves to its text output; it rejects with an Error when the call fails or is blocked. Calls still running at the end are cancelled.
 - Each call is checked like a direct call: Lancet Guard may block it or ask a person.
 - Optional first line: \`// @options: {"max_output_tokens": 10000, "timeout_ms": 60000}\`
 Globals: \`text(value)\`, \`image(dataUrlOrImageBlock)\`, \`console.log(...)\`, and \`return\` add output; \`exit()\` ends the script; \`store(key, value)\` and \`load(key)\` keep JSON across codemode calls in this conversation; \`ALL_TOOLS\` lists the tools a script can call.`;
+
+/** Values scripts keep with `store(key, value)`, read back with `load(key)` in later scripts. */
+export const CodemodeStoreDoc = defineDoc<{ values: Record<string, JsonValue> }>({
+    kind: "pocket.codemode-store",
+    version: 1,
+    // A new base now and then, so that a cold read does not replay every change.
+    checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 64,
+    scope: "conversation",
+    history: "latest",
+    fork: "current",
+    initial: () => ({ values: {} }),
+});
 
 /** One call a script made. `path`: the file it worked on, when it names one; Changes looks for writes. */
 type CallRecord = {
@@ -175,6 +189,33 @@ function formatError(
 type OutputItem =
     { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 
+/** Durable returns a program's value, or the bounded text/image parts for a tool without an output schema. */
+function nestedOutput({
+    structured,
+    structuredOutput: value,
+}: NestedToolExecutionResult): OutputItem[] {
+    if (value === undefined) {
+        return [];
+    }
+
+    if (structured || typeof value === "string") {
+        return [{ type: "text", text: valueText(value) }];
+    }
+
+    const parts: JsonValue[] = Array.isArray(value) ? value : [value];
+
+    return parts.filter(
+        (part): part is OutputItem =>
+            part !== null &&
+            typeof part === "object" &&
+            !Array.isArray(part) &&
+            ((part.type === "text" && typeof part.text === "string") ||
+                (part.type === "image" &&
+                    typeof part.data === "string" &&
+                    typeof part.mimeType === "string")),
+    );
+}
+
 /** Keep the start and end of text over the budget; the whole text goes to a temporary file the agent can read. */
 async function budget(
     items: OutputItem[],
@@ -241,7 +282,7 @@ function listing(tools: readonly ToolRegistration[]): string | undefined {
     ].join("\n\n");
 }
 
-export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
+export default function createCodemode(host: Host, web?: Web) {
     web?.settings([
         {
             name: "mode",
@@ -259,10 +300,10 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
     const only = () => web?.setting("mode") === "only";
 
     // Tool search asks it, to send the tools it loads through codemode.
-    web?.provide({ only });
+    web?.provide({ only }, { capability: "codemode" });
 
     // Modules reload into the running server before its host changes: until a restart, Only hides nothing.
-    const toolNames = host.toolNames as PocketHost["toolNames"] | undefined;
+    const toolNames = host.toolNames as Host["toolNames"] | undefined;
 
     /**
      * Only mode: each other tool is for scripts alone, also one that waits for tool search or that a conversation
@@ -301,9 +342,7 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
                     .details({ calls: calls.map((call) => ({ ...call })) }, context)
                     .catch(() => {});
             let next = 0;
-            // The approvals this script's calls asked for, counted as each asks, while the script runs.
-            let asked = 0;
-            let stopCounting: (() => unknown) | undefined;
+            let stopCounting: (() => void) | undefined;
 
             /** One call from the script: the steps of a direct call, with its own memos and its own output. */
             const nested = async (
@@ -319,12 +358,12 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
                 }
 
                 const n = ++next;
-                const call: ToolCall = {
+                const call = {
                     type: "toolCall",
                     id: `${api.callId}/${n}`,
                     name: tool.name,
                     arguments: (input ?? {}) as JsonObject,
-                };
+                } satisfies ToolCall;
                 const record: CallRecord = { name: tool.name, status: "running" };
 
                 calls.push(record);
@@ -354,7 +393,53 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
                         arguments: value as JsonObject,
                     }) as JsonObject;
 
+                const finish = (
+                    result: ToolExecutionResult,
+                    diagnostics: readonly ToolDiagnostic[],
+                ) => {
+                    const text = bound(
+                        resultText(result, diagnostics),
+                        tool.outputLimits?.retain ?? "head",
+                    );
+
+                    if (result.isError === true) {
+                        throw new Error(text || `Tool ${tool.name} failed`);
+                    }
+
+                    if (!offered.has(tool.name)) {
+                        for (const part of result.output ?? []) {
+                            if (part.type === "image" && images.length < MAX_NESTED_IMAGES) {
+                                images.push(part);
+                            }
+                        }
+                    }
+
+                    record.status = "ok";
+
+                    return text;
+                };
+
                 try {
+                    if ((tool as ToolRegistration & ToolOptions).codemode === "durable") {
+                        // Durable owns the child's task, hooks and cancellation. Never run the manual hooks too.
+                        scope.abortSignal?.throwIfAborted();
+                        const child = await api.executeTool(tool.name, call.arguments, scope, {
+                            key: `script-${n}`,
+                            progress: false,
+                        });
+
+                        scope.abortSignal?.throwIfAborted();
+
+                        if (typeof child.subject?.path === "string") {
+                            record.path = child.subject.path;
+                        }
+
+                        return finish(
+                            { output: nestedOutput(child), isError: child.isError },
+                            child.diagnostics,
+                        );
+                    }
+
                     let callArgs = check(
                         tool.prepareArguments === undefined
                             ? call.arguments
@@ -460,26 +545,7 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
                             )) ?? result;
                     }
 
-                    const text = bound(
-                        resultText(result, diagnostics),
-                        tool.outputLimits?.retain ?? "head",
-                    );
-
-                    if (result.isError === true) {
-                        throw new Error(text || `Tool ${tool.name} failed`);
-                    }
-
-                    if (!offered.has(tool.name)) {
-                        for (const part of result.output ?? []) {
-                            if (part.type === "image" && images.length < MAX_NESTED_IMAGES) {
-                                images.push(part);
-                            }
-                        }
-                    }
-
-                    record.status = "ok";
-
-                    return text;
+                    return finish(result, diagnostics);
                 } catch (error) {
                     record.status = signal.aborted ? "cancelled" : "error";
                     record.error = describe(error).slice(0, 500);
@@ -508,23 +574,11 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
 
             try {
                 // Before each card of this script's calls: past the cap, the request fails and its call is blocked.
-                stopCounting = host.approvals?.gate?.((request) => {
-                    if (
-                        request.conversationId !== api.conversationId ||
-                        request.taskId !== api.taskId ||
-                        !request.callId?.startsWith(`${api.callId}/`)
-                    ) {
-                        return undefined;
-                    }
-
-                    if (asked >= MAX_SCRIPT_APPROVALS) {
-                        return `This script's calls asked for ${String(MAX_SCRIPT_APPROVALS)} approvals, the most one script can ask for. Split the work into more scripts.`;
-                    }
-
-                    asked += 1;
-
-                    return undefined;
-                });
+                stopCounting = host.approvals?.limit?.(
+                    api,
+                    MAX_SCRIPT_APPROVALS,
+                    `This script's calls asked for ${String(MAX_SCRIPT_APPROVALS)} approvals, the most one script can ask for. Split the work into more scripts.`,
+                );
                 result = await sandbox.execute(code, {
                     ...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
                     store: stored,

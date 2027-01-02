@@ -1,7 +1,6 @@
 // Hush's browser module: the mic's recognizer (`pocket.dictation`) once Hush is set up, and the owner's Hush sheet to
 // set it up. The recognizer records the microphone in this tab and streams it to the server's speech engine; the
 // words come back as results, as the browser's own speech recognition gives them. Nothing is stored in the browser.
-import { Confirm } from "/model-confirm.js";
 
 export const pocketApi = 2;
 
@@ -355,7 +354,7 @@ const REMOVE_WORDS =
     "This deletes the Hush engine and all installed models (Lite, Accurate, and Multilingual) from this server. No one can use Hush until you download a model again.";
 
 export default function setup(pocket) {
-    const { html, useEffect, useState } = pocket;
+    const { Confirm, html, useEffect, useState } = pocket;
     const owner = pocket.me()?.role === "owner";
     /** The dictations listening now: a new version of the module stops them. */
     const active = new Set();

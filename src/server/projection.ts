@@ -2,6 +2,7 @@
  * What browsers get: compact, display-ready JSON derived from the committed conversation view. Big strings (file
  * contents in tool arguments, long tool output) are clipped; a client asks for the full entry when the user expands it.
  */
+import { snippet } from "./api/fence.ts";
 import { estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import type { EntryRecord, LiveState, UsageState } from "@earendil-works/pi-durable";
 import {
@@ -69,6 +70,7 @@ export type ClientEntry =
           error?: string;
           model?: string;
           provider?: string;
+          timing?: StreamTiming;
           at?: number;
           partial?: boolean;
       }
@@ -81,6 +83,8 @@ export type ClientEntry =
           isError: boolean;
           at?: number;
           details?: unknown;
+          /** Its details are not all here: they are in the full entry. */
+          detailsClipped?: boolean;
           clipped?: number;
           /** Image parts in the result; browsers load them from `/api/c/:id/image/:entry/:index`. */
           images?: number;
@@ -271,7 +275,10 @@ export type ClientToolSlot = {
     /** `waiting` and `sleeping`: a call that parked (Pi Durable 1.6); tabs show it as running. */
     status: "pending" | "running" | "waiting" | "sleeping" | "done";
     output?: string;
+    clipped?: number;
     details?: unknown;
+    /** As a stored result's. */
+    detailsClipped?: boolean;
 };
 
 /** A run waiting to retry (`limit-gate.ts`), as a tab shows it. Times are the server's clock. */
@@ -322,10 +329,20 @@ function sharedBlocks(blocks: ClientBlock[], streaming: boolean): ClientBlock[] 
 
         if (
             name === "codemode" ||
-            (name === "team" &&
-                (streaming || args.command !== undefined || args.action === "runApproved")) ||
+            // A provider may use any tool name. Match the same intent shape the approval path checks.
+            // While a call streams, the purpose, command or destination may arrive before the action.
+            (streaming &&
+                (name === "team" ||
+                    args.message !== undefined ||
+                    args.to !== undefined ||
+                    args.command !== undefined)) ||
+            args.action === "runApproved" ||
+            (args.command !== undefined && (name === "team" || args.action === "send")) ||
             (name === "antigravity" &&
-                (streaming || args.action === "start" || args.action === "steer"))
+                (streaming || args.action === "start" || args.action === "steer")) ||
+            // The same call of a module that replaces Antigravity, whatever its tool is called.
+            (args.action === "start" && args.task !== undefined) ||
+            (args.action === "steer" && args.message !== undefined)
         ) {
             return { type: "toolCall", name, id: block.id, args: {} };
         }
@@ -485,13 +502,17 @@ function projectBlocks(content: unknown, full = false, live = false): ClientBloc
     return blocks;
 }
 
-function projectDetails(details: unknown, full: boolean): unknown {
+/** A tool's details for the browser, and whether some of them are only in the full entry. */
+function projectDetails(
+    details: unknown,
+    full: boolean,
+): { details?: unknown; detailsClipped?: true } {
     if (details === undefined || details === null) {
-        return undefined;
+        return {};
     }
 
     if (typeof details !== "object") {
-        return details;
+        return { details };
     }
 
     const record = details as Record<string, unknown>;
@@ -499,15 +520,31 @@ function projectDetails(details: unknown, full: boolean): unknown {
     if (typeof record.diff === "string") {
         const { patch: _patch, ...rest } = record;
 
-        return full ? rest : { ...rest, diff: clip(record.diff, 20000).text };
+        if (full) {
+            return { details: rest };
+        }
+
+        const { text, clipped } = clip(record.diff, 20000);
+
+        return {
+            details: { ...rest, diff: text },
+            ...(clipped === undefined ? {} : { detailsClipped: true }),
+        };
     }
 
     const json = JSON.stringify(details);
 
     if (full || json.length < 4000) {
-        return details;
+        return { details };
     }
 
+    const kept = compactDetails(record);
+
+    return { ...(kept === undefined ? {} : { details: kept }), detailsClipped: true };
+}
+
+/** What the app's own cards need of details that are too large to send whole. */
+function compactDetails(record: Record<string, unknown>): unknown {
     // A long codemode script keeps its list of calls, without their errors: the transcript shows it, and the Changes
     // sheet finds the script's writes in it.
     if (Array.isArray(record.calls)) {
@@ -688,6 +725,7 @@ export function projectEntry(
 
         case "pi.assistant": {
             const blocks = projectBlocks(message?.content, full);
+            const timing = message?.pocketTiming as StreamTiming | undefined;
             const stopReason =
                 typeof message?.stopReason === "string" ? message.stopReason : undefined;
             const error =
@@ -701,6 +739,17 @@ export function projectEntry(
                 ...(error === undefined ? {} : { error }),
                 ...(typeof message?.model === "string" ? { model: message.model } : {}),
                 ...(typeof message?.provider === "string" ? { provider: message.provider } : {}),
+                ...(timing && Number.isFinite(timing.startedAt) && Number.isFinite(timing.endedAt)
+                    ? {
+                          timing: {
+                              startedAt: timing.startedAt,
+                              endedAt: timing.endedAt,
+                              ...(Number.isFinite(timing.firstTokenAt)
+                                  ? { firstTokenAt: timing.firstTokenAt }
+                                  : {}),
+                          },
+                      }
+                    : {}),
                 ...madeAt(message),
             };
         }
@@ -709,7 +758,6 @@ export function projectEntry(
             const { text, clipped } = full
                 ? { text: textOfContent(message?.content), clipped: undefined }
                 : clip(textOfContent(message?.content), OUTPUT_LIMIT);
-            const details = projectDetails(message?.details, full);
             const images = countImages(message?.content);
 
             return {
@@ -719,7 +767,7 @@ export function projectEntry(
                 name: String(message?.toolName ?? "?"),
                 text,
                 isError: message?.isError === true,
-                ...(details === undefined ? {} : { details }),
+                ...projectDetails(message?.details, full),
                 ...(clipped === undefined ? {} : { clipped }),
                 ...(images === 0 ? {} : { images }),
                 ...madeAt(message),
@@ -881,8 +929,15 @@ export function projectLive(live: LiveState | undefined): ClientLive {
             name: slot.name,
             status: slot.status,
             ...(slot.taskId === undefined ? {} : { taskId: slot.taskId as unknown as number }),
-            ...(slot.output === undefined ? {} : { output: tail(slot.output, LIVE_OUTPUT_LIMIT) }),
-            ...(slot.details === undefined ? {} : { details: projectDetails(slot.details, false) }),
+            ...(slot.output === undefined
+                ? {}
+                : {
+                      output: tail(slot.output, LIVE_OUTPUT_LIMIT),
+                      ...(slot.output.length > LIVE_OUTPUT_LIMIT && {
+                          clipped: slot.output.length,
+                      }),
+                  }),
+            ...projectDetails(slot.details, false),
         }));
     }
 
@@ -1123,12 +1178,7 @@ export function plainText(markdown: string): string {
         .replace(/^[ \t]{0,3}(#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d+\.[ \t]+)/gm, "");
 }
 
-/** A short single-line snippet of a message. */
-export function snippet(text: string, max = 280): string {
-    const flat = text.replace(/\s+/g, " ").trim();
-
-    return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
-}
+export { snippet } from "./api/fence.ts";
 
 /** The visible text of a projected entry, as plain text: what a person or Pi wrote. */
 export function entryText(entry: ClientEntry): string {

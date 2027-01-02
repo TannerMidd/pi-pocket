@@ -4,9 +4,9 @@
  * it: the owner opens the pull request. A theme folder of the owner's is shared the same way (`shareThemeDraft`).
  */
 import { lstat, readdir, readFile } from "node:fs/promises";
-import { builtinModules } from "node:module";
+import { builtinModules, createRequire } from "node:module";
 import { join, posix } from "node:path";
-import { describe } from "../errors.ts";
+import { describe, HttpError } from "../errors.ts";
 import { POCKET_API } from "../extension-web.ts";
 import type { ExtensionInfo } from "../reload.ts";
 import { readTheme } from "../themes.ts";
@@ -15,6 +15,7 @@ import {
     type Declares,
     EntryError,
     fileProblem,
+    galleryFileLimit,
     LIMITS,
     NAME,
     parseEntry,
@@ -25,7 +26,15 @@ import { exists, textOf, type Written } from "./files.ts";
 import { readThemeFile } from "./themes.ts";
 
 /** The packages a browser module can import by name: the app's import map (`web/index.html`). */
-const BROWSER_PACKAGES = new Set(["preact", "preact/hooks", "htm", "marked", "dompurify"]);
+export const BROWSER_PACKAGES: ReadonlySet<string> = new Set([
+    "preact",
+    "preact/hooks",
+    "htm",
+    "marked",
+    "dompurify",
+    "pele",
+    "katex",
+]);
 
 /**
  * What a file imports when it runs: `import … from`, `export … from`, `import "…"`, `import("…")`, and `require("…")`,
@@ -54,6 +63,24 @@ function specifiers(source: string): Map<string, boolean> {
     return specs;
 }
 
+/**
+ * A public server helper that the installed package actually exports (`pi-pocket/api/*`, and `pi-pocket/store`). No
+ * path or private entry points.
+ */
+function publicHelper(spec: string): boolean {
+    if (!/^pi-pocket\/(?:api\/[a-z][a-z0-9-]*|store)$/.test(spec)) {
+        return false;
+    }
+
+    try {
+        createRequire(import.meta.url).resolve(spec);
+
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 /** A package's name from a specifier: `@scope/name` or `name`, without the path in it. */
 function packageOf(spec: string): string {
     const parts = spec.split("/");
@@ -67,7 +94,7 @@ function packageOf(spec: string): string {
  */
 export function importProblems(
     name: string,
-    files: { name: string; text: string | undefined }[],
+    files: { name: string; text: string | undefined; imports?: ReadonlyMap<string, boolean> }[],
     packages: ReadonlySet<string>,
 ): string[] {
     const problems: string[] = [];
@@ -81,7 +108,7 @@ export function importProblems(
         // A browser module's files are .js and .mjs (`WEB_FILE_TYPES`); the rest is server code.
         const browser = /\.m?js$/i.test(file.name);
 
-        for (const [spec, required] of specifiers(file.text)) {
+        for (const [spec, required] of file.imports ?? specifiers(file.text)) {
             if (spec.startsWith("./") || spec.startsWith("../")) {
                 const target = posix.normalize(posix.join(posix.dirname(file.name), spec));
                 // What `require` would find too, as Node looks: the name with .js, .json, or .node, or a folder's index
@@ -120,6 +147,7 @@ export function importProblems(
                 ? BROWSER_PACKAGES.has(spec)
                 : spec.startsWith("node:") ||
                   builtinModules.includes(spec) ||
+                  publicHelper(spec) ||
                   packages.has(packageOf(spec));
 
             if (!known) {
@@ -131,6 +159,25 @@ export function importProblems(
     }
 
     return problems;
+}
+
+/** Actual registrations for Gallery and the disposable author runner. */
+export function declarations(module: ExtensionInfo): Declares {
+    return {
+        extensions: module.extensions.map((each) => each.name),
+        tools: module.extensions.flatMap((each) => each.tools),
+        readOnlyTools: module.extensions.flatMap((each) => each.readOnlyTools),
+        hooks: [...new Set(module.extensions.flatMap((each) => each.hooks))],
+        sections: module.extensions.flatMap((each) => each.sections),
+        wraps: module.extensions.flatMap((each) => each.wraps),
+        routes: module.web?.routes ?? [],
+        client: module.web?.client ?? null,
+        access: module.web?.access ?? "owner",
+        // Only when it has some: a Pi Pocket before 0.14.0 does not read an entry with the field.
+        ...((module.web?.commands ?? []).length === 0
+            ? {}
+            : { commands: module.web!.commands!.map((command) => command.replace(" /", " ")) }),
+    };
 }
 
 /** The first paragraph of a module's `/** … *\/` comment, as one line: its description in the index. */
@@ -190,8 +237,10 @@ async function ownFiles(
             return;
         }
 
-        if (stat.size > LIMITS.file) {
-            problems.push(`${file} is larger than ${LIMITS.file} bytes.`);
+        const limit = galleryFileLimit(file);
+
+        if (stat.size > limit) {
+            problems.push(`${file} is larger than ${limit} bytes.`);
 
             return;
         }
@@ -251,11 +300,52 @@ async function ownFiles(
     return found;
 }
 
-/**
- * Whether one of the owner's drop-ins stands on its own, and a draft of its index entry: its description from its doc
- * comment, its files' sizes and hashes, and, while it is on, what it declares. What only its author knows (where its
- * files are on GitHub) stays to fill in. `version` is this Pi Pocket's.
- */
+/** Apply the same bundle exception on the author path and to pinned downloads. Do not require
+ * legacy small Gallery entries to conform to npm's stricter syntax and package contract. */
+export async function checkGalleryBundle(
+    name: string,
+    api: number,
+    files: readonly Written[],
+    packages: ReadonlySet<string>,
+    declared?: Declares,
+    mode: "validate" | "review" = "validate",
+) {
+    const required = files.some(
+        (file) => file.bytes.length > LIMITS.file || /\.wasm$/i.test(file.name),
+    );
+
+    if (!required && mode === "validate") {
+        return;
+    }
+
+    const { checkNpmCode } = await import("../npm-code.ts");
+    let browser;
+
+    try {
+        browser = checkNpmCode(
+            name,
+            api,
+            new Map(files.map((file) => [file.name, Buffer.from(file.bytes)])),
+            packages,
+        );
+    } catch (error) {
+        if (!required) {
+            return;
+        }
+
+        throw error;
+    }
+
+    if (required && declared && browser.client !== declared.client) {
+        throw new HttpError(
+            400,
+            "The browser access must match the Gallery declaration. Use a literal web.client access.",
+        );
+    }
+
+    return browser;
+}
+
 /**
  * The extension API version a module was written for: the highest `export const pocketApi = N` in its files, else 1
  * (no export counts as 1). Never newer than this Pi Pocket's, so a draft never asks for an API that does not exist.
@@ -271,6 +361,7 @@ export function apiOf(texts: readonly { text?: string }[]): number {
     return Math.min(POCKET_API, Math.max(1, ...found));
 }
 
+/** A draft entry from the owner's drop-in and, while it is on, its actual registrations. */
 export async function shareDraft(options: {
     root: string;
     module: ExtensionInfo;
@@ -294,7 +385,29 @@ export async function shareDraft(options: {
     const files = NAME.test(name) ? await ownFiles(root, name, problems, notes) : [];
     const texts = files.map((each) => ({ name: each.name, text: textOf(each.bytes) }));
 
-    problems.push(...importProblems(name, texts, options.packages));
+    const loaded = module.enabled && module.error === undefined;
+    const declares = declarations(module);
+    const pocketApi = apiOf(texts);
+
+    try {
+        const browser = await checkGalleryBundle(
+            name,
+            pocketApi,
+            files,
+            options.packages,
+            loaded ? declares : undefined,
+        );
+
+        if (!browser) {
+            problems.push(...importProblems(name, texts, options.packages));
+        } else if (!loaded && browser.client && browser.client !== "unknown") {
+            // A checked literal fills the draft until the disposable author trial has the actual registrations.
+            declares.client = browser.client;
+            declares.access = browser.client;
+        }
+    } catch (error) {
+        problems.push(describe(error));
+    }
 
     const source = texts.find((each) => each.name === file)?.text ?? "";
     const description = docDescription(source);
@@ -311,23 +424,6 @@ export async function shareDraft(options: {
             `Its browser module is ${client}: in the index it must be ${name}.js, ${name}.mjs, or the folder ${name}/. Rename it.`,
         );
     }
-
-    const loaded = module.enabled && module.error === undefined;
-    const declares: Declares = {
-        extensions: module.extensions.map((each) => each.name),
-        tools: module.extensions.flatMap((each) => each.tools),
-        readOnlyTools: module.extensions.flatMap((each) => each.readOnlyTools),
-        hooks: [...new Set(module.extensions.flatMap((each) => each.hooks))],
-        sections: module.extensions.flatMap((each) => each.sections),
-        wraps: module.extensions.flatMap((each) => each.wraps),
-        routes: module.web?.routes ?? [],
-        client: module.web?.client ?? null,
-        access: module.web?.access ?? "owner",
-        // Only when it has some: a Pi Pocket before 0.14.0 does not read an entry with the field.
-        ...((module.web?.commands ?? []).length === 0
-            ? {}
-            : { commands: module.web!.commands!.map((command) => command.replace(" /", " ")) }),
-    };
 
     if (!loaded) {
         notes.push(
@@ -348,7 +444,7 @@ export async function shareDraft(options: {
             sha256: sha256(each.bytes),
             size: each.bytes.byteLength,
         })),
-        pocketApi: apiOf(texts),
+        pocketApi,
         minPocket: options.version.replace(/[-+].*$/, ""),
         declares,
     };

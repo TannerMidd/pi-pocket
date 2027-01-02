@@ -50,6 +50,7 @@ const seen = globalThis as unknown as {
     panelGone?: number;
     workspaceRequest?: WebRequest | ConversationWebRequest;
     workspaceHost?: PocketHost;
+    workspaceWeb?: ExtensionWeb;
     workspaceGate?: Promise<void>;
     workspaceWrite?: Promise<unknown>;
 };
@@ -158,6 +159,12 @@ import { defineDoc } from "@earendil-works/pi-durable";
 const Catalog = defineDoc({ kind: "x.workspace.catalog", version: 1, scope: "session", checkpointWhen: () => false, initial: () => ({ saved: 0 }) });
 export default function(host, web) {
     globalThis.workspaceHost = host;
+    globalThis.workspaceWeb = web;
+    web.conversationRoute("GET", "bind/:source", async req => {
+        globalThis.workspaceRequest = req;
+        await globalThis.workspaceGate;
+        return {};
+    }, { conversation: "source", access: "view" });
     web.route("GET", "catalog", async req => {
         globalThis.workspaceRequest = req;
         return await req.snapshot(Catalog, req.context) ?? { saved: 0 };
@@ -308,6 +315,7 @@ test("a browser module loads for the people it is for, and its folder serves onl
     const panelUrl = ownerUi.find((each) => each.module === "panel")!.url;
     const soloUrl = ownerUi.find((each) => each.module === "solo")!.url;
     const diagramsUrl = ownerUi.find((each) => each.module === "diagrams")!.url;
+    const browserUrl = ownerUi.find((each) => each.module === "browser")!.url;
 
     // Panel's is for everyone with every session; Solo's for the owner alone.
     // Built-in modules with browser modules of their own may be on by default: only the drop-ins count.
@@ -319,11 +327,53 @@ test("a browser module loads for the people it is for, and its folder serves onl
     );
     const sidUi = await uiFor("Sid");
 
-    assert.deepEqual(
-        sidUi.map((each) => each.module),
-        ["diagrams"],
+    assert.deepEqual(sidUi.map((each) => each.module).sort(), [
+        "browser",
+        "diagrams",
+        "memory",
+        "pocket-artifact-views",
+        "pocket-automations",
+        "pocket-composer",
+        "pocket-diff-fences",
+        "pocket-files",
+        "pocket-home",
+        "pocket-navigation",
+        "pocket-peeks",
+        "pocket-progress",
+        "pocket-running",
+        "pocket-sessions",
+        "pocket-topbar",
+        "pocket-transcript",
+        "pocket-widget-views",
+        "pocket-workspace",
+    ]);
+    assert.equal(sidUi.find((each) => each.module === "diagrams")!.url, diagramsUrl);
+    assert.equal(sidUi.find((each) => each.module === "browser")!.url, browserUrl);
+    assert.equal(
+        sidUi.find((each) => each.module === "pocket-files")!.url,
+        ownerUi.find((each) => each.module === "pocket-files")!.url,
     );
-    assert.equal(sidUi[0]!.url, diagramsUrl);
+
+    assert.equal(
+        sidUi.find((each) => each.module === "pocket-navigation")!.url,
+        ownerUi.find((each) => each.module === "pocket-navigation")!.url,
+    );
+    const composerUrl = ownerUi.find((each) => each.module === "pocket-composer")!.url;
+
+    assert.equal(sidUi.find((each) => each.module === "pocket-composer")!.url, composerUrl);
+    assert.equal((await call(null, composerUrl)).status, 401);
+    assert.equal((await call("Sid", composerUrl)).status, 200);
+
+    const topbarUrl = ownerUi.find((each) => each.module === "pocket-topbar")!.url;
+
+    assert.equal(sidUi.find((each) => each.module === "pocket-topbar")!.url, topbarUrl);
+    assert.equal((await call(null, topbarUrl)).status, 401);
+    assert.equal((await call("Sid", topbarUrl)).status, 200);
+
+    assert.equal(
+        sidUi.find((each) => each.module === "pocket-workspace")!.url,
+        ownerUi.find((each) => each.module === "pocket-workspace")!.url,
+    );
 
     const folder = panelUrl.replace(/index\.js$/, "");
 
@@ -340,10 +390,17 @@ test("a browser module loads for the people it is for, and its folder serves onl
         assert.equal((await call("owner", `${folder}${path}`)).status, 404, path);
     }
 
-    // A session invitation grants the built-in diagrams file, but not another module.
+    // A session invitation grants the shipped screens, but not another module.
     assert.equal((await call(null, panelUrl)).status, 401);
     assert.equal((await call("Sid", panelUrl)).status, 404);
     assert.equal((await call("Sid", diagramsUrl)).status, 200);
+    assert.equal((await call(null, browserUrl)).status, 401);
+
+    for (const who of ["Sid", "Gale", "Vic", "owner"] as const) {
+        assert.equal((await call(who, browserUrl)).status, 200);
+        assert.equal((await call(who, browserUrl.replace(/index\.js$/, "panel.js"))).status, 200);
+    }
+
     assert.equal((await call("Gale", soloUrl)).status, 404);
     // One file is all a file serves.
     assert.equal((await call("owner", soloUrl)).status, 200);
@@ -626,6 +683,43 @@ test("a file is served only when what was opened is the file that was checked", 
     } finally {
         closeSync(fd);
     }
+});
+
+test("adapters check the live request, actual source, current user and exact module version", async () => {
+    const source = await newSession(app);
+    let release!: () => void;
+    const previous = seen.workspaceRequest;
+
+    seen.workspaceGate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    const waiting = call("Gale", `/api/x/workspace/bind/${source}`);
+
+    await until(() => seen.workspaceRequest !== previous, "bound request");
+    const request = seen.workspaceRequest as ConversationWebRequest;
+    const web = seen.workspaceWeb!;
+
+    try {
+        assert.equal(app.webs.identity(web), "workspace");
+        assert.throws(() => app.webs.request({ ...request }, "view"));
+        assert.throws(() => app.webs.request(request, "view", seen.panelWeb!));
+        assert.throws(() => new ExtensionWebs().request(request, "view"));
+        assert.throws(
+            () => app.webs.request(request, "steer", web),
+            "a view route stays a view route",
+        );
+        Object.assign(request.user, { id: people.owner!.id, role: "owner" });
+        Object.assign(request.conversation, { id: 88888 });
+        assert.equal(app.webs.request(request, "view", web).id, people.Gale!.id);
+        assert.throws(() => app.webs.request(request, "owner"));
+        assert.equal(app.webs.source(request), source);
+    } finally {
+        release();
+    }
+
+    assert.equal((await waiting).status, 200);
+    assert.throws(() => app.webs.request(request, "view"), /ended/);
+    assert.throws(() => app.webs.source(request), /ended/);
 });
 
 test("route documents are fresh, non-viewer writes that end with their request", async () => {

@@ -20,6 +20,7 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { User } from "../src/server/config.ts";
 import type { ApprovalRequest } from "../src/server/host.ts";
+import { LancetGuard } from "../src/server/lancet.ts";
 import type { PendingApproval, PendingApprovals, ResolvedApproval } from "../types/pocket.d.ts";
 
 const SECRET = "private-token-never-observable";
@@ -52,15 +53,21 @@ const model = scriptedModel((request) => {
 let app: App;
 let sequence = 0;
 
+// A guard that asks about one command, there before a server starts: it finds a wait of the server before it again.
+LancetGuard.prototype.judge = async (tool, args) =>
+    tool === "bash" && args.command === "printf approval-api-safe"
+        ? {
+              subject: args.command,
+              decision: { action: "ask", source: "test", reason: "test guard" },
+          }
+        : undefined;
+
 before(async () => {
     mkdirSync(join(data, "extensions"), { recursive: true });
     writeFileSync(
         join(data, "extensions", "monitor.ts"),
-        `/** Test the public host surface and reconstruct guard waits on every server start. */
+        `/** Test the public host surface. */
 export default (host, web) => {
-    host.guard.judge = async (tool, args) => tool === "bash" && args.command === "printf approval-api-safe"
-        ? { subject: args.command, decision: { action: "ask", reason: "test guard" } }
-        : undefined;
     web.route("GET", "facade", () => host.pendingApprovals);
 };
 `,

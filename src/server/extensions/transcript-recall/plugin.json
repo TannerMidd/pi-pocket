@@ -1,0 +1,12 @@
+{
+    "title": "Total Recall",
+    "order": 190,
+    "default": "on-in-old-profiles",
+    "tools": ["transcript_search", "transcript_read"],
+    "library": {
+        "group": "Work & safety",
+        "icon": "search",
+        "line": "Look up earlier messages in a long session.",
+        "order": 190
+    }
+}

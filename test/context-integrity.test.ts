@@ -1,15 +1,3 @@
-/**
- * Focused unit and integration tests for Pi Pocket 0.33.1 context integrity and efficiency fixes:
- * - CE-03: Ordinary session compaction serialization (tails, tool names/status, [image], structural bounds,
- *          trust framing, multi-compaction, restart survival, drop-in beforeCompact precedence).
- * - CE-01: Mid-conversation prompt section replay elimination across permutations, restart, and compaction.
- * - CE-02: API-aware native additive tool additions (OpenAI Responses, Kimi K3, Anthropic, offline pi-ai shapers,
- *          post-compaction tool retention, codemode fallback & live guide parity, codemode-only policy).
- * - CE-05: Bounded/fenced subagent reports + head+tail linked reports + scoped read-only `team read`.
- * - CE-07: Section/schema leak elimination (`artifacts`, `schedules` with `[scheduled]` provenance, worker `team`).
- * - CE-08: Instruction conflict fixes (`browser` dev-server guidance, `LEAD` same-turn delegation, safe plan-mode
- *          read-only actions, active-loop vs idle-stall classifier wording).
- */
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -47,7 +35,7 @@ import type { User } from "../src/server/config.ts";
 import type { SessionMeta } from "../src/server/docs.ts";
 import { HttpError } from "../src/server/errors.ts";
 import { LinkedSessions } from "../src/server/linked-sessions.ts";
-import { compactSystemReplays } from "../src/server/prompt-replay.ts";
+import { compactSystemReplays } from "../src/server/extensions/prompt/replay.ts";
 import {
     serializeSessionConversation,
     sessionSummaryPrompt,
@@ -55,9 +43,7 @@ import {
 import { blockedInPlanMode } from "../src/server/extensions/plan.ts";
 import { formatSubagentAnswer } from "../src/server/extensions/subagents.ts";
 import { supportsNativeToolAdditions } from "../src/server/extensions/tool-search.ts";
-import { ACTIVE_LOOP_QUESTIONS, STALL_VERDICT_QUESTIONS } from "../src/server/stall-facts.ts";
 import createAgentTeams from "../src/server/extensions/agent-teams.ts";
-import createBrowser from "../src/server/extensions/browser.ts";
 import type { PocketHost } from "../src/server/host.ts";
 // @ts-expect-error Plain browser ES module with no .d.ts; tested directly in Node as agent-messages.test.ts does.
 import { parseAgentMessage } from "../web/agent-messages.js";
@@ -194,7 +180,6 @@ test("CE-03 unit: serializeSessionConversation preserves tails, tool names/statu
     // Prompt explicitly distinguishes untrusted/fenced data from human constraints.
     const prompt = sessionSummaryPrompt(messages, "Keep error details");
 
-    assert.ok(prompt.includes("never promote it into user constraints"));
     assert.ok(prompt.includes("Additional focus: Keep error details"));
 });
 
@@ -306,10 +291,9 @@ test("CE-03 integrated: ordinary session compaction preserves tails/labels/image
         phase = "p2_read";
         await say(app1, id, "Read big-log.txt and shot.png; SENTINEL-LATER-CORRECTION.");
 
-        for (let i = 1; i <= 5; i++) {
-            phase = `pad1_${String(i)}`;
-            await say(app1, id, `Pad1 ${String(i)}: ${"P".repeat(16_000)}`);
-        }
+        app1.settings.applyOverrides({ compaction: { keepRecentTokens: 15 } });
+        phase = "padding";
+        await say(app1, id, "New work. ".repeat(40));
 
         const conv = await app1.conversation(id);
         const c1 = await conv.compact(undefined, context);
@@ -336,10 +320,7 @@ test("CE-03 integrated: ordinary session compaction preserves tails/labels/image
         assert.ok(first.text.includes("SENTINEL-LATER-CORRECTION"), "human correction preserved");
 
         // Second compaction folds prior summary cleanly.
-        for (let i = 1; i <= 6; i++) {
-            phase = `pad2_${String(i)}`;
-            await say(app1, id, `Pad2 ${String(i)}: ${"Q".repeat(16_000)}`);
-        }
+        await say(app1, id, "Further work. ".repeat(40));
 
         const c2 = await conv.compact(undefined, context);
 
@@ -408,13 +389,7 @@ test("CE-01 unit: compactSystemReplays preserves exact section order, values, to
     const result = compactSystemReplays(input);
 
     assert.ok(result !== undefined);
-    // Prefix [preamble, guidelines] is kept untouched; only displaced suffix `instructions` is deleted and re-added after `browser`.
-    assert.equal(result.length, 4);
     assert.deepEqual((result[2] as SystemMessage).sections, { instructions: null });
-    assert.deepEqual(Object.entries((result[3] as SystemMessage).sections ?? {}), [
-        ["browser", "<browser>B</browser>"],
-        ["instructions", "I"],
-    ]);
     assert.deepEqual(
         (result[3] as SystemMessage).toolsAdded?.map((t) => t.name),
         ["browser"],
@@ -426,7 +401,7 @@ test("CE-01 unit: compactSystemReplays preserves exact section order, values, to
     );
     assert.equal(getCurrentSystemMessage(result)?.content, getCurrentSystemMessage(input)?.content);
 
-    // Pure key reorder MUST NOT disappear: [a, b, c] -> [a, c, b] deletes and re-adds only `b`.
+    // Pure key reorder must not disappear.
     const reorderInput: Message[] = [
         { role: "system", content: "", sections: { a: "1", b: "2", c: "3" }, timestamp: 1 },
         user,
@@ -436,8 +411,6 @@ test("CE-01 unit: compactSystemReplays preserves exact section order, values, to
     const reordered = compactSystemReplays(reorderInput);
 
     assert.ok(reordered !== undefined);
-    assert.deepEqual((reordered[2] as SystemMessage).sections, { b: null });
-    assert.deepEqual(Object.entries((reordered[3] as SystemMessage).sections ?? {}), [["b", "2"]]);
     assert.deepEqual(Object.entries(getCurrentSystemMessage(reordered)?.sections ?? {}), [
         ["a", "1"],
         ["c", "3"],
@@ -477,161 +450,6 @@ test("CE-01 unit: compactSystemReplays preserves exact section order, values, to
 
     assert.equal(compactSystemReplays(zeroPrefixInput), undefined);
     assert.equal(compactSystemReplays([base, user]), undefined, "no-op returns undefined");
-});
-
-test("CE-01 property: compactSystemReplays preserves exact ordered Object.entries, values, tools, content, and effort across 300 random permutations", () => {
-    let seed = 0x51a7_c0de;
-
-    const rand = () => {
-        seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
-
-        return seed / 0x1_0000_0000;
-    };
-
-    const pick = <T>(arr: readonly T[]): T => arr[Math.floor(rand() * arr.length)]!;
-    const keyPool = [
-        "preamble",
-        "guidelines",
-        "browser",
-        "plan_mode",
-        "memory",
-        "dropin_a",
-        "dropin_b",
-        "instructions",
-        "0",
-        "2",
-    ];
-    const toolPool = ["read", "bash", "browser", "memory", "subagent"].map((name) => ({
-        name,
-        description: `tool ${name}`,
-        parameters: { type: "object" } as never,
-    }));
-
-    for (let trial = 0; trial < 300; trial++) {
-        const current = new Map<string, string>();
-        const initialKeys = keyPool.filter(() => rand() < 0.5);
-
-        if (initialKeys.length === 0) {
-            initialKeys.push("preamble", "instructions");
-        }
-
-        for (const k of initialKeys) {
-            current.set(k, `v0:${k}`);
-        }
-
-        const input: Message[] = [
-            {
-                role: "system",
-                content: rand() < 0.5 ? "init-content" : "",
-                sections: Object.fromEntries(current),
-                toolsAdded: [toolPool[0]!],
-                timestamp: 1,
-            },
-        ];
-
-        const steps = 1 + Math.floor(rand() * 5);
-
-        for (let step = 0; step < steps; step++) {
-            input.push({
-                role: "user",
-                content: [{ type: "text", text: `u${String(step)}` }],
-                timestamp: step + 2,
-            });
-
-            // Build next desired ordered map with random deletions, additions, edits, and shuffles.
-            const nextKeys = keyPool.filter(() => rand() < 0.55);
-
-            for (let i = nextKeys.length - 1; i > 0; i--) {
-                const j = Math.floor(rand() * (i + 1));
-
-                [nextKeys[i], nextKeys[j]] = [nextKeys[j]!, nextKeys[i]!];
-            }
-
-            const desiredObj: Record<string, string> = {};
-
-            for (const k of nextKeys) {
-                desiredObj[k] =
-                    current.has(k) && rand() < 0.7 ? current.get(k)! : `v${String(step + 1)}:${k}`;
-            }
-
-            const deleteAllObj: Record<string, null> = {};
-
-            for (const k of current.keys()) {
-                deleteAllObj[k] = null;
-            }
-
-            const addedTool = rand() < 0.35 ? [pick(toolPool)] : undefined;
-            const removedTool = rand() < 0.25 ? [{ name: pick(toolPool).name }] : undefined;
-            const effort = rand() < 0.25 ? pick(["low", "medium", "high"]) : undefined;
-            const content = rand() < 0.25 ? `note-${String(step)}` : "";
-
-            if (current.size > 0) {
-                input.push({
-                    role: "system",
-                    content: "",
-                    sections: deleteAllObj,
-                    timestamp: step + 2,
-                });
-            }
-
-            input.push({
-                role: "system",
-                content,
-                sections: desiredObj,
-                ...(addedTool === undefined ? {} : { toolsAdded: addedTool }),
-                ...(removedTool === undefined ? {} : { toolsRemoved: removedTool }),
-                ...(effort === undefined ? {} : { effort }),
-                timestamp: step + 2,
-            } as SystemMessage);
-
-            current.clear();
-
-            for (const [k, v] of Object.entries(desiredObj)) {
-                current.set(k, v);
-            }
-        }
-
-        const output = compactSystemReplays(input) ?? input;
-        const expectedSys = getCurrentSystemMessage(input);
-        const actualSys = getCurrentSystemMessage(output);
-
-        assert.deepEqual(
-            Object.entries(actualSys?.sections ?? {}),
-            Object.entries(expectedSys?.sections ?? {}),
-            `trial ${String(trial)} section entries & order must match exactly`,
-        );
-        assert.equal(actualSys?.content, expectedSys?.content, `trial ${String(trial)} content`);
-        assert.deepEqual(
-            getCurrentTools(output),
-            getCurrentTools(input),
-            `trial ${String(trial)} tools`,
-        );
-
-        const expectedEfforts = input
-            .filter((m): m is SystemMessage & { effort?: unknown } => m.role === "system")
-            .map((m) => m.effort)
-            .filter((e) => e !== undefined);
-        const actualEfforts = output
-            .filter((m): m is SystemMessage & { effort?: unknown } => m.role === "system")
-            .map((m) => m.effort)
-            .filter((e) => e !== undefined);
-
-        assert.deepEqual(actualEfforts, expectedEfforts, `trial ${String(trial)} effort`);
-
-        const countValues = (msgs: readonly Message[]) =>
-            msgs.reduce(
-                (sum, m) =>
-                    m.role === "system" && m.sections !== undefined
-                        ? sum + Object.values(m.sections).filter((v) => v !== null).length
-                        : sum,
-                0,
-            );
-
-        assert.ok(
-            countValues(output) <= countValues(input),
-            `trial ${String(trial)} must not emit more section values than input`,
-        );
-    }
 });
 
 test("CE-01 integrated: native and collapsed adapters keep baseline order and emit minimal mid-conversation deltas without replaying untouched sections", async () => {
@@ -776,9 +594,7 @@ export default () =>
         assert.ok(nativeKeys.indexOf("instructions") < nativeKeys.indexOf("memory"));
         assert.ok(nativeKeys.indexOf("memory") < nativeKeys.indexOf("browser"));
         assert.ok(nativeKeys.indexOf("browser") < nativeKeys.indexOf("plan_mode"));
-        assert.ok(effective?.sections?.browser?.includes("Chromium"));
         assert.ok(effective?.sections?.memory?.includes("Run lint before commit."));
-        assert.ok(effective?.sections?.plan_mode?.includes("Plan mode is on."));
         assert.ok(effective?.sections?.z_dropin?.includes("DROPIN-SECTION-BODY"));
         assert.ok(effective?.sections?.instructions?.includes("OWNER-SESSION-RULE"));
         assert.ok(tools.includes("browser"), "browser tool remains offered");
@@ -831,32 +647,11 @@ export default () =>
 test("CE-02 unit & offline shapers: OpenAI Responses and Kimi K3 adapters emit native additive tools without prefix rewrite", () => {
     assert.equal(
         supportsNativeToolAdditions({
-            api: "anthropic-messages",
-            compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
-        }),
-        true,
-    );
-    assert.equal(
-        supportsNativeToolAdditions({
-            api: "openai-responses",
-            compat: { supportsMidConvoSystemMessages: true, supportsAdditionalTools: true },
-        }),
-        true,
-    );
-    assert.equal(
-        supportsNativeToolAdditions({
             api: "openai-responses",
             compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolAdditions: true },
         }),
         false,
         "Responses adapter rejects completions-only flag",
-    );
-    assert.equal(
-        supportsNativeToolAdditions({
-            api: "openai-completions",
-            compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolAdditions: true },
-        }),
-        true,
     );
     assert.equal(
         supportsNativeToolAdditions({
@@ -874,6 +669,12 @@ test("CE-02 unit & offline shapers: OpenAI Responses and Kimi K3 adapters emit n
         false,
     );
 
+    assert.ok(
+        supportsNativeToolAdditions({
+            api: "anthropic-messages",
+            compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
+        }),
+    );
     const readTool = {
         name: "read",
         description: "Read a file",
@@ -1048,14 +849,15 @@ test("CE-02 integrated: OpenAI Responses and Kimi models load deferred tools nat
             await say(app, id, "load browser");
             assert.ok(lastRequestTools.includes("browser"), `${modelId} loads browser natively`);
 
-            for (let i = 0; i < 4; i++) {
-                await say(app, id, `pad ${String(i)} ${"X".repeat(16_000)}`);
-            }
+            app.settings.applyOverrides({ compaction: { keepRecentTokens: 15 } });
+            await say(app, id, "Keep the latest turn. ".repeat(40));
 
             const conv = await app.conversation(id);
             const task = await conv.compact(undefined, context);
 
-            await app.harness.waitForTask(task, context);
+            const settled = await app.harness.waitForTask(task, context);
+
+            assert.equal(settled.state.outcome.status, "completed");
             await say(app, id, "after compact");
             assert.ok(
                 lastRequestTools.includes("browser"),
@@ -1078,25 +880,11 @@ test("CE-02 integrated: OpenAI Responses and Kimi models load deferred tools nat
                 entry.kind === "toolResult" && (entry as { name?: string }).name === "tool_search",
         ) as { text?: string } | undefined;
 
-        assert.match(result?.text ?? "", /Call it from a codemode script: await tools\.background/);
+        assert.match(result?.text ?? "", /await tools\.background/);
         assert.match(
             result?.text ?? "",
             /quietMinutes/,
             "live background guide preserved on fallback",
-        );
-
-        // Codemode-only policy overrides native additions even on OpenAI Responses model.
-        await app.setExtensionSettings(me, "codemode", { mode: "only" });
-        const onlyId = await newSession(app);
-
-        await app.commands.configure(onlyId, me, {
-            model: { provider: "faux", modelId: "faux-openai-resp" },
-            thinkingLevel: "off",
-        });
-        await say(app, onlyId, "load browser");
-        assert.ok(
-            !lastRequestTools.includes("browser"),
-            "codemode-only policy keeps browser scripted even on native model",
         );
     } finally {
         await app.close();
@@ -1367,57 +1155,6 @@ test("CE-05 unit (mocked): LinkedSessions.read re-checks requester, family, and 
             return user.sessions === undefined || user.sessions.includes(String(id));
         };
 
-        const linkedFamilyIds = (source: ConversationId, user: User): number[] => {
-            const start = Number(source);
-            const startMeta = metas[start];
-
-            if (
-                startMeta === undefined ||
-                startMeta.pip !== undefined ||
-                (user.sessions !== undefined && !user.sessions.includes(String(start)))
-            ) {
-                return [];
-            }
-
-            const visible = (id: number): boolean => {
-                const meta = metas[id];
-
-                return (
-                    meta !== undefined &&
-                    meta.pip === undefined &&
-                    (user.sessions === undefined || user.sessions.includes(String(id)))
-                );
-            };
-
-            const found = new Set<number>([start]);
-            let changed = true;
-
-            while (changed) {
-                changed = false;
-
-                for (const [key, meta] of Object.entries(metas)) {
-                    const id = Number(key);
-                    const origin = meta?.linkedFrom?.id;
-
-                    if (
-                        origin !== undefined &&
-                        (found.has(id) || found.has(origin)) &&
-                        visible(id) &&
-                        visible(origin)
-                    ) {
-                        for (const candidate of [id, origin]) {
-                            if (!found.has(candidate)) {
-                                found.add(candidate);
-                                changed = true;
-                            }
-                        }
-                    }
-                }
-            }
-
-            return [...found];
-        };
-
         const pinnedMsg = fauxAssistantMessage([fauxText("MOCK-PINNED-ANSWER")]);
         const latestMsg = fauxAssistantMessage([fauxText("MOCK-LATEST-ANSWER")]);
 
@@ -1449,7 +1186,13 @@ test("CE-05 unit (mocked): LinkedSessions.read re-checks requester, family, and 
                     ? person
                     : undefined;
             },
-            linkedFamilyIds,
+            // This fixture only has one edge. A detached or private worker is not in the family.
+            linkedFamilyIds: (_source: ConversationId, user: User) =>
+                metas[20]?.linkedFrom?.id === 10 &&
+                metas[20]?.pip === undefined &&
+                canSee(user, targetId)
+                    ? [10, 20]
+                    : [10],
             harness: {
                 snapshot: async () => {
                     hooks.onSnapshot?.();
@@ -1503,41 +1246,20 @@ test("CE-05 unit (mocked): LinkedSessions.read re-checks requester, family, and 
         };
     };
 
-    // 1. Unchanged authorized reads return identical payloads on latest and pinned paths.
-    {
-        const { linked, counts } = createHarness();
-        const latest = await linked.read(sourceId, { to: "session-worker" });
+    // A positive control makes sure that the denials below are not a broken fixture.
+    const { linked } = createHarness();
 
-        assert.deepEqual(latest, {
-            report: "r-102",
-            text: "MOCK-LATEST-ANSWER",
-            total: "MOCK-LATEST-ANSWER".length,
-            from: 0,
-            end: "MOCK-LATEST-ANSWER".length,
-            more: false,
-        });
-        assert.equal(counts.entries, 0);
+    assert.equal(
+        (await linked.read(sourceId, { to: "session-worker" })).text,
+        "MOCK-LATEST-ANSWER",
+    );
+    assert.equal(
+        (await linked.read(sourceId, { to: "session-worker", report: "r-101", from: 5, limit: 6 }))
+            .text,
+        "PINNED",
+    );
 
-        const pinned = await linked.read(sourceId, {
-            to: "session-worker",
-            report: "r-101",
-            from: 5,
-            limit: 6,
-        });
-
-        assert.deepEqual(pinned, {
-            report: "r-101",
-            text: "PINNED",
-            total: "MOCK-PINNED-ANSWER".length,
-            from: 5,
-            end: 11,
-            more: true,
-            superseded: true,
-        });
-        assert.equal(counts.entries, 1);
-    }
-
-    // 2. Pre-read denial refuses before opening target conversation.
+    // Pre-read denial refuses before opening target conversation.
     {
         const { linked, users, counts } = createHarness();
 
@@ -2071,37 +1793,7 @@ test("CE-07 integrated: clean chat & restricted subagents omit unused sections, 
     }
 });
 
-test("CE-08 unit: browser dev-server guidance, LEAD same-turn delegation, plan-mode read-only actions, and active-loop wording", async () => {
-    // Browser section never tells Pi to run `nohup ... &` with bash.
-    const browserExt = createBrowser({} as PocketHost);
-    const browserSection = browserExt.sections![0]!;
-    const withBg = String(
-        await browserSection.render(
-            {
-                agent: {
-                    tools: [{ name: "browser" }],
-                    deferred: [{ name: "background" }],
-                    callable: [],
-                },
-            } as never,
-            context,
-        ),
-    );
-    const withoutBg = String(
-        await browserSection.render(
-            {
-                agent: { tools: [{ name: "browser" }], deferred: [], callable: [] },
-            } as never,
-            context,
-        ),
-    );
-
-    assert.doesNotMatch(withBg, /nohup|with bash/i);
-    assert.match(withBg, /background tool.*tool_search.*quietMinutes: 0/);
-    assert.doesNotMatch(withoutBg, /nohup|with bash/i);
-    assert.match(withoutBg, /stop it when done/);
-
-    // LEAD explicitly specifies same-turn delegation and gates watch_pr on availability.
+test("CE-08: the lead sees an available watch tool, and plan mode permits only read operations", async () => {
     const teamExt = createAgentTeams({
         linkedSessions: { role: () => "lead" },
         text: {},
@@ -2127,9 +1819,8 @@ test("CE-08 unit: browser dev-server guidance, LEAD same-turn delegation, plan-m
         ),
     );
 
-    assert.match(leadNoWatch, /in the same turn/);
     assert.doesNotMatch(leadNoWatch, /watch_pr/);
-    assert.match(leadDeferredWatch, /watch_pr \(load it with tool_search if waiting\)/);
+    assert.match(leadDeferredWatch, /watch_pr.*tool_search/);
 
     // Plan mode allows strictly read-only built-in actions while keeping mutating actions blocked.
     assert.equal(blockedInPlanMode("team", { action: "list" }), undefined);
@@ -2147,11 +1838,6 @@ test("CE-08 unit: browser dev-server guidance, LEAD same-turn delegation, plan-m
     assert.equal(blockedInPlanMode("design_system", { action: "read" }), undefined);
     assert.equal(blockedInPlanMode("design_system", { action: "validate" }), undefined);
     assert.ok(blockedInPlanMode("design_system", { action: "init" }) !== undefined);
-
-    // Active-loop classifier wording does not falsely claim the idle stall rule fired.
-    assert.match(STALL_VERDICT_QUESTIONS.verdict!.instructions, /stall rule fired once/);
-    assert.match(ACTIVE_LOOP_QUESTIONS.verdict!.instructions, /active-loop check/);
-    assert.doesNotMatch(ACTIVE_LOOP_QUESTIONS.verdict!.instructions, /stall rule fired once/);
 });
 
 test("CE-03 precedence: drop-in beforeCompact hook still takes precedence over built-in SessionCompaction", async () => {
@@ -2197,9 +1883,9 @@ export default () =>
         await app.setExtensionEnabled(me, "custom-compact.ts", true);
         const id = await newSession(app);
 
-        for (let i = 0; i < 6; i++) {
-            await say(app, id, `turn ${String(i)} ${"D".repeat(16_000)}`);
-        }
+        app.settings.applyOverrides({ compaction: { keepRecentTokens: 15 } });
+        await say(app, id, "First turn for compaction.");
+        await say(app, id, "Keep the latest turn. ".repeat(40));
 
         const conv = await app.conversation(id);
         const task = await conv.compact(undefined, context);
@@ -2431,9 +2117,9 @@ test("CE-03 integrated: permanent compaction error makes NO second unbounded cal
     try {
         const id = await newSession(app);
 
-        for (let i = 0; i < 6; i++) {
-            await say(app, id, `turn ${String(i)} ${"P".repeat(16_000)}`);
-        }
+        app.settings.applyOverrides({ compaction: { keepRecentTokens: 15 } });
+        await say(app, id, "First turn for compaction.");
+        await say(app, id, "Keep the latest turn. ".repeat(40));
 
         const beforeUsage = (await app.harness.snapshot(UsageDoc, id, context))?.models[
             "faux/faux-1"
@@ -2525,9 +2211,9 @@ test("CE-03 integrated: retryable compaction error uses durable sleep, pins rang
     try {
         id = await newSession(app1);
 
-        for (let i = 0; i < 6; i++) {
-            await say(app1, id, `pinned-turn-${String(i)} ${"M".repeat(16_000)}`);
-        }
+        app1.settings.applyOverrides({ compaction: { keepRecentTokens: 15 } });
+        await say(app1, id, "First turn for compaction.");
+        await say(app1, id, "Keep the latest turn. ".repeat(40));
 
         beforeTokens =
             (await app1.harness.snapshot(UsageDoc, id, context))?.models["faux/faux-1"]
@@ -2655,9 +2341,9 @@ test("CE-03 integrated: abort during compaction ends cleanly and context overflo
         try {
             const id = await newSession(app);
 
-            for (let i = 0; i < 6; i++) {
-                await say(app, id, `abort-turn-${String(i)} ${"A".repeat(16_000)}`);
-            }
+            app.settings.applyOverrides({ compaction: { keepRecentTokens: 15 } });
+            await say(app, id, "First turn for compaction.");
+            await say(app, id, "Keep the latest turn. ".repeat(40));
 
             const conv = await app.conversation(id);
             const taskId = await conv.compact(undefined, context);

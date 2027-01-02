@@ -3,6 +3,8 @@ import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 
+export { displayUrl } from "../api/browser.ts";
+
 /** Host names that are this machine or the local network, where plain http is the likely scheme. */
 function localHost(host: string): boolean {
     const name = host.toLowerCase().replace(/^\[|\]$/g, "");
@@ -132,12 +134,3 @@ export function normalizeUrl(
 
 /** Why a file URL is refused in a session on a workspace URI: the browser runs on this machine, its files elsewhere. */
 export const REMOTE_FILES = "A remote session's files are not on this machine: open a web address.";
-
-/** An address as the address bar shows it: without `http://` and a lone trailing slash. */
-export function displayUrl(url: string): string {
-    if (url === "" || url === "about:blank") {
-        return "";
-    }
-
-    return url.replace(/^https?:\/\//, "").replace(/^([^/?#]+)\/$/, "$1");
-}

@@ -1,339 +1,129 @@
 // User-pinned shortcuts in the navigation rail (and the mobile session drawer).
-import { widgetOf } from "./widget-target.js";
-import { startTouchHold } from "./assistant-hold.js";
-import { extensionRailItems } from "./extension-ui.js";
-import { allArtifactsAvailable, subagentsAvailable, widgetsAvailable } from "./features.js";
-import { peeksOn, togglePeeks } from "./peeks.js";
-import { pipAvailable, pipShown, pipUnread, togglePip } from "./pip.js";
-import { prefetchRunning } from "./running-fetch.js";
 import { closeSheet, openSheet, store } from "./store.js";
-import { isRailPinned, railPins, toggleRailPin } from "./theme.js";
-import { html, Icon, railState, useScrollMore } from "./ui.js";
-import { favorites, openThisWidget } from "./widget-open.js";
-import { saidOf, Short, symbolOf, wants } from "./widget-said.js";
-import { railWidgets } from "./widget-layer.js";
-import { TOUCH_WIDE } from "./wide.js";
-
-function countSubagents(sessions) {
-    const totals = { working: 0, waiting: 0, failed: 0, dealt: 0 };
-
-    for (const session of sessions) {
-        const counts = session.subagents;
-
-        if (!counts || (session.archived && !counts.working && !counts.waiting)) {
-            continue;
-        }
-
-        totals.working += counts.working ?? 0;
-        totals.waiting += counts.waiting ?? 0;
-        totals.failed += counts.failed ?? 0;
-        totals.dealt += counts.dealt ?? 0;
-    }
-
-    return totals;
-}
-
-function toggleBoard(which) {
-    store.set((state) =>
-        state.board === which
-            ? { board: false, boardAgents: null }
-            : { board: which, boardAgents: null, drawer: false, page: null, sheet: null },
-    );
-}
+import { control } from "./control-view.js";
+import { itemOrder } from "./shipped-points.js";
+import { defineItem, SLOTS, slotItems } from "./slots.js";
+import { html, Icon, railState } from "./ui.js";
+import { saidOf, Short } from "./widget-said.js";
 
 function scrollFocusedIntoView(event) {
     event.currentTarget.scrollIntoView?.({ block: "nearest", inline: "nearest" });
 }
 
-/** Resolve all currently available pinned shortcuts in the user's pin order. */
-export function resolvedRailPins() {
-    const ids = railPins();
-    const starred = widgetsAvailable() ? favorites().slice(0, 6) : [];
-    // On a large touch screen the rail has every open widget too, where a computer has pills over the message box.
-    const opened = widgetsAvailable() ? railWidgets() : [];
-    const others = opened.filter((each) => !starred.some(({ id }) => id === each.id));
+// The rail's pins are items of its slot (`slots.js`), which says which are pinned and in what order. Each gives what it
+// is to the place that draws it (`pin`): the rail, or the strip in the drawer and on a phone's home screen. Those of the
+// app's own modules come with `pocket.rail` (`extension-ui.js`). Extensions is the app's: the way to turn a module on.
+const pinned = (id, label, more) =>
+    defineItem("rail", {
+        id: `core:${id}`,
+        label,
+        order: itemOrder(`core:${id}`, "rail"),
+        pin: true,
+        ...more,
+    });
 
-    if (ids.length === 0 && starred.length === 0 && others.length === 0) {
-        return [];
-    }
-
-    const { sessions, board, pip, server, sheet } = store.state;
-    const extById = new Map(extensionRailItems().map((item) => [item.id, item]));
-    const busy = sessions.filter((session) => session.busy || session.background > 0).length;
-    const agents = countSubagents(sessions);
-    const live = agents.working + agents.waiting;
-    const failing = agents.failed - agents.dealt > 0;
-    const items = [];
-
-    for (const id of ids) {
-        const ext = extById.get(id);
-
-        if (ext) {
-            items.push({
-                id,
-                label: ext.title,
-                title: ext.title,
-                iconPath: ext.iconPath,
-                badge: ext.badge,
-                open: ext.open,
-                toggles: ext.toggles,
-                onClick: ext.onClick,
-            });
-            continue;
-        }
-
-        switch (id) {
-            case "core:running":
-                items.push({
-                    id,
-                    label: "Running",
-                    title: "Running now",
-                    icon: "pulse",
-                    badge: busy > 0 ? String(busy) : "",
-                    open: board === "running",
-                    toggles: true,
-                    onPointerDown: () =>
-                        board !== "running" && prefetchRunning().catch(() => undefined),
-                    onClick: () => {
-                        closeSheet();
-                        toggleBoard("running");
-                    },
-                });
-                break;
-
-            case "core:subagents":
-                if (!subagentsAvailable()) {
-                    break;
-                }
-
-                items.push({
-                    id,
-                    label: "Subagents",
-                    title: "Subagents",
-                    icon: "fork",
-                    badge: live > 0 ? String(live) : "",
-                    alert: failing || agents.waiting > 0,
-                    open: board === "subagents",
-                    toggles: true,
-                    onClick: () => {
-                        closeSheet();
-                        toggleBoard("subagents");
-                    },
-                });
-                break;
-
-            case "core:pip":
-                if (pipAvailable()) {
-                    const open = pipShown();
-                    const unread = pipUnread();
-
-                    items.push({
-                        id,
-                        label: "PiP",
-                        title: "PiP, your assistant (Alt+A)",
-                        icon: "pip",
-                        badge: "",
-                        lit: Boolean(pip?.busy),
-                        news: Boolean(pip?.busy || unread),
-                        open,
-                        toggles: true,
-                        onClick: () => {
-                            closeSheet();
-                            togglePip();
-                        },
-                    });
-                }
-
-                break;
-
-            case "core:peeks":
-                if (server?.peeks === true) {
-                    const open = peeksOn();
-
-                    items.push({
-                        id,
-                        label: "Peeks",
-                        title: open ? "Hide peek tiles (Alt+P)" : "Peek at other sessions (Alt+P)",
-                        icon: "tiles",
-                        badge: "",
-                        open,
-                        toggles: true,
-                        onClick: () => {
-                            closeSheet();
-                            togglePeeks();
-                        },
-                    });
-                }
-
-                break;
-
-            case "core:extensions":
-                items.push({
-                    id,
-                    label: "Extensions",
-                    title: "Extensions",
-                    icon: "grid",
-                    badge: "",
-                    open: sheet?.type === "extensions",
-                    toggles: false,
-                    onClick: () => openSheet({ type: "extensions" }),
-                });
-                break;
-
-            case "core:widgets":
-                if (!widgetsAvailable()) {
-                    break;
-                }
-
-                items.push({
-                    id,
-                    label: "Widgets",
-                    title: "Widgets",
-                    icon: "widget",
-                    badge: "",
-                    open: sheet?.type === "widgets",
-                    toggles: false,
-                    onClick: () => openSheet({ type: "widgets" }),
-                });
-                break;
-
-            case "core:all-artifacts":
-                if (!allArtifactsAvailable()) {
-                    break;
-                }
-
-                items.push({
-                    id,
-                    label: "Artifacts",
-                    title: "All artifacts",
-                    icon: "artifact",
-                    badge: "",
-                    open: sheet?.type === "all-artifacts",
-                    toggles: false,
-                    onClick: () => openSheet({ type: "all-artifacts" }),
-                });
-                break;
-        }
-    }
-
-    // Favorite widgets: one tap from anywhere. One that runs shows its short value, as its pill does.
-    for (const widget of [...starred, ...others]) {
-        const now = opened.find((each) => each.id === widget.id);
-
-        items.push({
-            id: `widget:${widget.id}`,
-            // The rail's 64px hold one word.
-            label: TOUCH_WIDE.matches ? widget.name.split(" ")[0] : widget.name,
-            title: widget.name,
-            widget: widget.id,
-            icon: symbolOf(widget.name),
+pinned("extensions", "Extensions", {
+    order: SLOTS.rail.extensions,
+    render: ({ pin }) =>
+        pin?.({
+            id: "core:extensions",
+            label: "Extensions",
+            title: "Extensions",
+            icon: "grid",
             badge: "",
-            alert: wants(widget.id),
-            open: now ? now.shown : widgetOf(widget.id) !== undefined,
-            toggles: now !== undefined,
-            onClick: () => {
-                closeSheet();
+            open: store.state.sheet?.type === "extensions",
+            toggles: false,
+            onClick: () => openSheet({ type: "extensions" }),
+        }),
+});
 
-                if (now) {
-                    now.open();
-                } else {
-                    openThisWidget(widget.id);
-                }
-            },
-        });
-    }
+/** Whether an entry of the rail's slot is one of the pins, which scroll in a group of their own. */
+export const isPin = ({ pin }) => pin;
 
-    return items;
+/** The pins that show, as plain records, in the rail's order. */
+export function resolvedRailPins() {
+    const pins = [];
+
+    slotItems("rail", { pin: (item) => pins.push(item) });
+
+    return pins;
 }
 
-/** Pinned shortcuts rendered inside the desktop rail or as a compact strip in the mobile drawer. */
-export function PinnedRailShortcuts({ compact = false, onPick = null }) {
-    const items = resolvedRailPins();
-    const more = useScrollMore();
+/**
+ * One pin's button, in the rail or (`compact`) in the strip of the drawer and a phone's home screen. With `place`, a
+ * button that is no pin: it has a place of its own in the rail and in a phone's bar.
+ */
+export function drawPin(item, { compact = false, place = false, onPick = null } = {}) {
+    const icon =
+        item.widget !== undefined && saidOf(item.widget).short
+            ? html`<span class="widget-mark"><${Short} id=${item.widget} /></span>`
+            : item.iconPath !== undefined
+              ? html`<${Icon} path=${item.iconPath} size=${compact ? 16 : place ? 19 : 18} />`
+              : html`<${Icon} name=${item.icon} size=${compact ? 16 : 18} />`;
+    const named = item.id.startsWith("core:") ? `rail-${item.id.slice(5)}` : "rail-ext";
+    // Existing public selector and accessible name for the shipped navigation entry.
+    const assistant = place && item.id === "core:assistant";
+    const ariaLabel = [
+        item.title,
+        item.badge,
+        item.lit && "working",
+        item.news && !item.lit && "something new",
+        item.alert && "needs attention",
+    ]
+        .filter(Boolean)
+        .join(", ");
 
-    if (items.length === 0) {
-        return null;
-    }
-
-    const renderButton = (item) => {
-        const icon =
-            item.widget !== undefined && saidOf(item.widget).short
-                ? html`<span class="widget-mark"><${Short} id=${item.widget} /></span>`
-                : item.iconPath !== undefined
-                  ? html`<${Icon} path=${item.iconPath} size=${compact ? 16 : 18} />`
-                  : html`<${Icon} name=${item.icon} size=${compact ? 16 : 18} />`;
-        const ariaLabel = [
-            item.title,
-            item.badge,
-            item.lit && "working",
-            item.news && !item.lit && "something new",
-            item.alert && "needs attention",
-        ]
-            .filter(Boolean)
-            .join(", ");
-
-        return html`<button
-            key=${item.id}
-            type="button"
-            class=${
-                compact
-                    ? `drawer-pin ${item.open ? "on" : ""} ${item.lit ? "lit" : ""}`
-                    : `rail-button rail-place rail-pinned ${item.open ? "on" : ""} ${item.lit ? "lit" : ""}`
-            }
-            data-part="rail-button"
-            data-pin=${item.id}
-            data-state=${railState(item.open, Boolean(item.badge || item.news || item.alert))}
-            title=${item.title}
-            aria-label=${ariaLabel}
-            aria-pressed=${item.toggles ? item.open : undefined}
-            onFocus=${scrollFocusedIntoView}
-            onPointerDown=${(event) => {
-                item.onPointerDown?.(event);
-
-                if (item.id === "core:pip") {
-                    startTouchHold(event, {
-                        onBeforeStart: () => {
-                            onPick?.();
-                            closeSheet();
-                        },
-                    });
-                }
-            }}
-            onClick=${() => {
-                onPick?.();
-                item.onClick();
-            }}
-        >
-            ${icon}
-            <span class=${compact ? "drawer-pin-label" : "rail-label"}>${item.label}</span>
-            ${item.badge !== "" && html`<span class="rail-count">${item.badge}</span>`}
-            ${item.alert && html`<span class="rail-trouble" aria-hidden="true"></span>`}
-            ${item.news && html`<span class="rail-news" aria-hidden="true"></span>`}
-        </button>`;
-    };
-
-    return html`<div
-        class=${compact ? "drawer-pins" : "rail-pins"}
-        ref=${compact ? null : more}
-        role="group"
-        aria-label="Pinned shortcuts"
-    >
-        ${items.map(renderButton)}
-    </div>`;
-}
-
-/** Pin/unpin toggle shown beside pinnable rows in Tools and Activity. */
-export function PinButton({ id, label }) {
-    const pinned = isRailPinned(id);
+    const label = html`<span class=${compact ? "drawer-pin-label" : "rail-label"}>${item.label}</span>`;
+    const badge = item.badge !== "" && html`<span class="rail-count">${item.badge}</span>`;
+    const custom = control(
+        "navigation",
+        { Mark: icon, Label: item.label, Badge: badge },
+        { compact, active: item.open, optional: { Hint: item.title } },
+    );
 
     return html`<button
+        ...${custom?.props}
+        key=${item.id}
         type="button"
-        class=${`icon-button rail-pin-toggle ${pinned ? "pinned" : ""}`}
-        title=${pinned ? "Unpin from rail" : "Pin to rail"}
-        aria-label=${pinned ? `Unpin ${label} from rail` : `Pin ${label} to rail`}
-        aria-pressed=${pinned}
-        onClick=${() => toggleRailPin(id)}
+        class=${
+            compact
+                ? `drawer-pin ${item.open ? "on" : ""} ${item.lit ? "lit" : ""}`
+                : `rail-button rail-place ${place ? named : "rail-pinned"} ${item.open ? "on" : ""} ${item.lit ? "lit" : ""}`
+        }
+        data-part="rail-button"
+        data-pin=${place ? undefined : item.id}
+        data-nav=${place ? item.id.replace(/^core:/, "") : undefined}
+        data-state=${railState(item.open, Boolean(item.badge || item.news || item.alert))}
+        title=${item.title}
+        data-assistant-trigger=${assistant ? "rail" : undefined}
+        aria-label=${assistant ? "Assistant: tap to open, hold to talk" : ariaLabel}
+        aria-pressed=${item.toggles ? item.open : undefined}
+        onFocus=${scrollFocusedIntoView}
+        onPointerDown=${(event) =>
+            item.onPointerDown?.(event, () => {
+                onPick?.();
+                closeSheet();
+            })}
+        onClick=${() => {
+            onPick?.();
+            item.onClick();
+        }}
     >
-        <${Icon} name="pin" size=${14} />
+        ${custom?.body ?? [icon, label, badge]}
+        ${item.alert && html`<span class="rail-trouble" aria-hidden="true"></span>`}
+        ${item.news && html`<span class="rail-news" aria-hidden="true"></span>`}
     </button>`;
+}
+
+/** The pins as a strip, in the drawer and on a phone's home screen. */
+export function PinStrip({ onPick = null }) {
+    const items = slotItems("rail", { pin: (item) => drawPin(item, { compact: true, onPick }) });
+    const pins = items.filter(isPin);
+
+    return (
+        pins.length > 0 &&
+        html`<div class="drawer-pins" role="group" aria-label="Pinned shortcuts">
+            ${pins.map(({ node }) => node)}
+        </div>`
+    );
 }

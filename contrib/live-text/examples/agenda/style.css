@@ -1,0 +1,36 @@
+.meeting-agenda,
+.meeting-agenda section {
+    display: grid;
+    gap: 0.75rem;
+    grid-template-columns: minmax(0, 1fr);
+    overflow-wrap: anywhere;
+}
+.meeting-agenda p {
+    margin: 0;
+}
+.meeting-agenda button {
+    justify-self: start;
+    min-height: 44px;
+}
+.meeting-agenda textarea,
+.meeting-agenda input {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 44px;
+    padding: 0.75rem;
+    margin-top: 0.5rem;
+    font: inherit;
+    color: var(--text);
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    line-height: 1.5;
+}
+.meeting-agenda :is(textarea, input):focus {
+    outline: 2px solid var(--accent);
+}
+.meeting-agenda pre {
+    margin: 0;
+    white-space: pre-wrap;
+    font: inherit;
+}

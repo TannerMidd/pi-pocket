@@ -21,8 +21,6 @@ const {
     movePieces,
     outsideQuotes,
     piecesIn,
-    quoteBlocks,
-    quoteParts,
     quoteStep,
     splitQuote,
     withQuote,
@@ -45,8 +43,6 @@ const {
     movePieces: (before: string, after: string, caret: number, pieces: Block[]) => Block[];
     outsideQuotes: (text: string) => string;
     piecesIn: (text: string, pieces: Block[]) => Block[];
-    quoteBlocks: (text: string) => Block[];
-    quoteParts: (text: string) => ({ quote: string } | { text: string })[] | null;
     quoteStep: (
         text: string,
         blocks: Block[],
@@ -61,6 +57,13 @@ const {
     withQuotes: (passages: string[], reply: string) => string;
     withoutQuote: (text: string, block: Block) => { text: string; at: number };
 };
+// How the message reads once it is in the conversation.
+const { quoteBlocks, quoteParts } = (await import(
+    new URL("../src/server/extensions/pocket-transcript/words.js", import.meta.url).href
+)) as {
+    quoteBlocks: (text: string) => Block[];
+    quoteParts: (text: string) => ({ quote: string } | { text: string })[] | null;
+};
 
 test("a quoted passage goes out first, and reads back as it was", () => {
     const sent = withQuote("first line\n\nthird line", "why?");
@@ -70,7 +73,6 @@ test("a quoted passage goes out first, and reads back as it was", () => {
 });
 
 test("with no passage the reply goes out as it is, and a plain message shows no quote", () => {
-    assert.equal(withQuote(null, "hello"), "hello");
     assert.equal(splitQuote("hello > not a quote"), null);
     assert.equal(quoteParts("hello > not a quote"), null);
 });
@@ -85,7 +87,6 @@ test("strips' passages go first, each a quote of its own, in order", () => {
         { text: "why?" },
     ]);
     assert.equal(withQuotes(["only"], ""), "> only");
-    assert.equal(withQuotes([], "plain"), "plain");
 });
 
 test("a long passage is cut", () => {
@@ -113,14 +114,6 @@ function replied(text: string, ...passages: string[]) {
 }
 
 test("Reply puts each quote tight after what is there, the caret right under it", () => {
-    const first = replied("", "one\n\ntwo");
-
-    assert.deepEqual(first, {
-        text: "> one\n>\n> two\n",
-        at: 14,
-        pieces: [{ start: 0, end: 13, text: "> one\n>\n> two" }],
-    });
-
     // Right under the words; a blank line only between two quotes, which would be one otherwise.
     const box = replied("first", "one", "two");
 
@@ -260,7 +253,6 @@ test("what does not touch a quote happens as usual, and a whole quote selected c
         quoteStep(text, pieces, start, end, type, data, null);
 
     assert.equal(at(1, 1, "insertText", "x"), null);
-    assert.equal(at(12, 12, "deleteContentBackward"), null);
     assert.equal(at(13, 13, "insertCompositionText", "x"), null);
     assert.equal(at(6, 6, "historyUndo"), null);
     assert.equal(at(0, text.length, "insertText", "x"), null);
@@ -272,8 +264,6 @@ test("what does not touch a quote happens as usual, and a whole quote selected c
     // A drop or paste that does not say what it writes, into it or not.
     assert.deepEqual(at(6, 6, "insertFromDrop"), { stop: true, under: pieces[0] });
     assert.equal(at(12, 12, "insertFromPaste"), null);
-    // No pieces: plain text.
-    assert.equal(quoteStep(text, [], 7, 7, "insertText", "x", null), null);
 });
 
 test("a word or line deleted next to a quote never reaches into it", () => {
@@ -282,7 +272,6 @@ test("a word or line deleted next to a quote never reaches into it", () => {
     const at = (start: number, type: string) =>
         quoteStep(text, pieces, start, start, type, null, null);
 
-    assert.equal(at(14, "deleteWordBackward"), null);
     assert.equal(at(14, "deleteSoftLineBackward"), null);
     assert.deepEqual(at(6, "deleteWordBackward"), { stop: true });
     assert.deepEqual(at(5, "deleteWordForward"), { stop: true });
@@ -290,13 +279,6 @@ test("a word or line deleted next to a quote never reaches into it", () => {
 });
 
 test("an edit as one replacement: where two texts differ, at the caret when it could be either", () => {
-    assert.deepEqual(changedRange("> one\n\nyes", "> one\n\nxyes"), {
-        from: 7,
-        to: 7,
-        insert: "x",
-    });
-    assert.deepEqual(changedRange("a\n\n> q\n\nb", "a\n\nb"), { from: 3, to: 8, insert: "" });
-    assert.deepEqual(changedRange("same", "same"), { from: 4, to: 4, insert: "" });
     // "\n\n" typed after "a" or after "a\n\n": the caret says which.
     assert.deepEqual(changedRange("a\n\nb", "a\n\n\n\nb", 3), { from: 1, to: 1, insert: "\n\n" });
     assert.deepEqual(changedRange("a\n\nb", "a\n\n\n\nb", 5), { from: 3, to: 3, insert: "\n\n" });

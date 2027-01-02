@@ -1,0 +1,8 @@
+{
+    "manifest": {
+        "name": "agent",
+        "api": 1,
+        "server": "agent.ts"
+    },
+    "origin": "derived"
+}

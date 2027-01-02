@@ -7,9 +7,11 @@ import { access, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import QRCode from "qrcode";
 import { MAX_PEEKS } from "../app.ts";
 import { MAX_SEEN_ITEMS } from "../seen.ts";
+import { layoutProfiles } from "../layout-profiles.ts";
 import {
     type Auth,
     COOKIE,
@@ -23,6 +25,8 @@ import {
     SIGN_IN_LINK_MS,
 } from "../auth.ts";
 import type { User } from "../config.ts";
+import { customizeDraft } from "../customize.ts";
+import { applyNpm, npmDetails, prepareNpm } from "../npm-extensions.ts";
 import { MAX_AVATAR, readAvatar } from "../avatars.ts";
 import { HttpError } from "../errors.ts";
 import { arePrivateManagedWorktreePaths, isPrivateManagedWorktreePath } from "../file-policy.ts";
@@ -35,6 +39,11 @@ import { browserRoutes } from "./browser-routes.ts";
 import { conversationRoutes } from "./conversation-routes.ts";
 import { createEventStreams, keptPart } from "./events.ts";
 import { extensionRoute } from "./extension-routes.ts";
+import { extensionRecordRoutes } from "./record-routes.ts";
+import { depRoutes } from "./dep-routes.ts";
+import { dataRoutes } from "./data-routes.ts";
+import { knotRoutes } from "./knot-routes.ts";
+import { ownedStoreRoutes } from "./owned-store-routes.ts";
 import { isIconColors, storeIconColors } from "../icon-store.ts";
 import {
     type ApiRequest,
@@ -385,6 +394,13 @@ export function createApi(options: HttpOptions, auth: Auth) {
             throw new HttpError(400, "No such session");
         }
 
+        if (!app.mayInviteToSession(user, String(session))) {
+            throw new HttpError(
+                403,
+                "Only the owner can invite someone to this restricted session.",
+            );
+        }
+
         return { role, session: String(session) };
     };
 
@@ -552,6 +568,18 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, app.people(user));
         }
 
+        if (first === "customization-ready" && method === "POST") {
+            const body = await readJson<{
+                nonce?: unknown;
+                connection?: unknown;
+                safeMode?: unknown;
+            }>(request);
+
+            return json(response, 200, {
+                current: app.customizations.ready(user, body.nonce, body.connection, body.safeMode),
+            });
+        }
+
         if (first === "visibility" && method === "POST") {
             const body = await readJson<{ tab?: unknown; visible?: unknown }>(request);
 
@@ -579,6 +607,54 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 String(body.connection ?? ""),
                 body.ids.slice(0, MAX_PEEKS).map((id) => conversationId(String(id))),
                 body.seq as number | undefined,
+            );
+
+            return json(response, 200, { ok: true });
+        }
+
+        // A workspace has a separate, versioned set of read-only session mounts on the same event stream.
+        if (first === "panes" && method === "POST") {
+            const body = await readJson<Record<string, unknown>>(request);
+            const { connection, ids, seq, visit, id, before } = body;
+            const whole = (n: unknown): n is number =>
+                typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+
+            if (typeof connection !== "string" || !connection || !whole(seq)) {
+                throw new HttpError(400, "Expected a connection and sequence number");
+            }
+
+            if (second === "earlier" && whole(id) && whole(before)) {
+                const entries = app.paneWatch.earlier(
+                    user,
+                    connection,
+                    seq,
+                    conversationId(String(id)),
+                    before,
+                );
+
+                if (entries === undefined) {
+                    throw new HttpError(404, "No such open pane");
+                }
+
+                return json(response, 200, entries);
+            }
+
+            if (
+                second !== undefined ||
+                !whole(visit) ||
+                !Array.isArray(ids) ||
+                ids.length > MAX_PEEKS ||
+                !ids.every(whole)
+            ) {
+                throw new HttpError(400, "Expected a visit number and a list of session ids");
+            }
+
+            app.paneWatch.set(
+                user,
+                connection,
+                visit,
+                seq,
+                ids.map((each) => conversationId(String(each))),
             );
 
             return json(response, 200, { ok: true });
@@ -1128,6 +1204,9 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 values?: unknown;
                 source?: unknown;
                 device?: unknown;
+                customization?: unknown;
+                connection?: unknown;
+                group?: unknown;
             }>(request);
 
             if (body.source === "push") {
@@ -1135,6 +1214,19 @@ export function createApi(options: HttpOptions, auth: Auth) {
             } else if (body.source !== "app" && parseCookies(request.headers.cookie)[COOKIE]) {
                 // Older workers send only { allow }. Never mistake one for an in-app decision.
                 throw new HttpError(409, "Reload Pi Pocket to answer this approval.");
+            }
+
+            // Only the customization card says so, and only its tab hears what to show.
+            if (body.source === "app" && body.allow === true && body.customization === true) {
+                return json(response, 200, {
+                    ok: true,
+                    customization: await app.customizations.allow(
+                        parts.slice(1).join("/"),
+                        user,
+                        body.connection,
+                        body.group,
+                    ),
+                });
             }
 
             // An id may hold a slash, which the path decoded into a part of its own: a codemode script's calls are
@@ -1379,6 +1471,29 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return extensionRoute(route, parts.slice(1));
         }
 
+        // Host-managed record sharing and live record watches (`record-routes.ts`).
+        if (first === "extension-records" && second !== undefined) {
+            return extensionRecordRoutes(route, parts.slice(1));
+        }
+
+        // Depth routes (`depth-contracts.md`): each only while its flag is on, else as in 1.0.0-beta.3.
+        if (first === "extension-stores" && app.depth.ownedStores !== undefined) {
+            return ownedStoreRoutes(route, parts.slice(1), app.depth.ownedStores);
+        }
+
+        if (first === "extensions" && second === "build" && app.depth.depBuilder !== undefined) {
+            return depRoutes(route, parts.slice(2), app.depth.depBuilder);
+        }
+
+        if (first === "knots" && app.depth.knots !== undefined) {
+            return knotRoutes(route, parts.slice(1), app.depth.knots);
+        }
+
+        // Beta 5 routes (`beta5-contracts.md`): the owner's Data tab of each app. 501 until Track A1 lands it.
+        if (first === "data" && second !== undefined) {
+            return dataRoutes(route, parts.slice(1), app.data);
+        }
+
         // Fetch the LANCET model Lancet Guard needs. Answers at once; the download goes on and shows in the guard's status.
         if (first === "guard" && second === "model" && third === undefined && method === "POST") {
             await app.setupGuardModel(user);
@@ -1386,7 +1501,25 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, await app.extensions(user));
         }
 
-        // A module's settings (`web.settings`): the owner sets them; whoever its browser module is for reads them.
+        if (first === "layouts" && !second && (method === "GET" || method === "PUT")) {
+            const change = method === "PUT" ? await readJson(request, 132 * 1024) : undefined;
+
+            return json(response, 200, layoutProfiles(app, user, change));
+        }
+
+        // A person can change only their own declared preferences, never the module's owner settings.
+        if (
+            first === "extension-preferences" &&
+            second !== undefined &&
+            third === undefined &&
+            (method === "GET" || method === "PUT")
+        ) {
+            const change = method === "PUT" ? await readJson(request) : undefined;
+
+            return json(response, 200, app.extensionPreferences(user, second, change));
+        }
+
+        // A module's settings (`web.settings`): the owner sets them; `settingsAccess` says who reads them.
         if (first === "extension-settings" && second !== undefined && third === undefined) {
             if (method === "GET") {
                 return json(response, 200, app.extensionSettings(user, second));
@@ -1413,8 +1546,80 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, { onboarding: app.config.onboarding });
         }
 
+        // "Let Pi update this app" (design §2.4 rule 7): the owner's switch for each app, in the Extensions sheet.
+        if (first === "apps" && fourth === undefined) {
+            requireOwner(user);
+
+            if (user.sessions !== undefined) {
+                throw new HttpError(403, "You were invited to one session.");
+            }
+
+            if (second !== undefined && third === "pi-updates" && method === "POST") {
+                const body = await readJson<{ on?: unknown }>(request);
+
+                if (typeof body.on !== "boolean") {
+                    throw new HttpError(400, "on must be true or false");
+                }
+
+                app.customizations.choosePiUpdates(user, second, body.on);
+            } else if (second !== undefined || method !== "GET") {
+                throw new HttpError(404, "Not found");
+            }
+
+            return json(response, 200, { apps: app.customizations.apps() });
+        }
+
         if (first === "extensions" && second === undefined && method === "GET") {
             return json(response, 200, await app.extensions(user));
+        }
+
+        // The local launcher reviews the same operation as the conversation. A preview never applies it.
+        if (
+            first === "extensions" &&
+            second === "npm" &&
+            third === undefined &&
+            method === "POST"
+        ) {
+            requireOwner(user);
+
+            if (
+                user.sessions !== undefined ||
+                request.headers.cookie !== undefined ||
+                !request.headers.authorization?.startsWith("Bearer ") ||
+                !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(
+                    request.socket.remoteAddress ?? "",
+                )
+            ) {
+                throw new HttpError(403, "Use the local launcher or ask in an owner conversation.");
+            }
+
+            const body = await readJson<{ spec?: unknown; action?: unknown; digest?: unknown }>(
+                request,
+            );
+            const plan = await prepareNpm(app, body.action, body.spec);
+
+            return json(
+                response,
+                200,
+                body.digest === undefined
+                    ? plan.preview
+                    : { result: await applyNpm(app, user, plan, body.digest) },
+            );
+        }
+
+        // Where a session that makes or changes a drop-in works, and what its message box starts with.
+        if (first === "customize" && second === undefined && method === "GET") {
+            requireOwner(user);
+
+            return json(
+                response,
+                200,
+                customizeDraft(app, {
+                    file: url.searchParams.get("file"),
+                    slot: url.searchParams.get("slot"),
+                    held: url.searchParams.get("held"),
+                }),
+            );
         }
 
         if (
@@ -1424,15 +1629,94 @@ export function createApi(options: HttpOptions, auth: Auth) {
             method === "POST"
         ) {
             requireOwner(user);
-            const body = await readJson<{ enabled?: unknown }>(request);
+            const body = await readJson<{
+                enabled?: unknown;
+                undo?: unknown;
+                npmUndo?: unknown;
+                disableUndo?: unknown;
+                connection?: unknown;
+                dependents?: unknown;
+                edit?: unknown;
+                revision?: unknown;
+            }>(request);
+
+            if (body.disableUndo !== undefined) {
+                await app.customizations.undoDisable(
+                    user,
+                    second,
+                    body.disableUndo,
+                    body.connection,
+                );
+
+                return json(response, 200, await app.extensions(user));
+            }
+
+            if (body.npmUndo !== undefined) {
+                // `asks`: it loses store writes, so its card waits in the session of the change.
+                const asked = await app.customizations.undoNpm(user, second, body.npmUndo);
+
+                return json(response, 200, asked ?? (await app.extensions(user)));
+            }
+
+            // Back from an edit of a built-in module: only from the very version that the owner saw.
+            if (body.edit !== undefined) {
+                if (body.edit !== "undo" && body.edit !== "original") {
+                    throw new HttpError(400, "edit must be undo or original");
+                }
+
+                await app.customizations.back(user, second, body.edit, body.revision);
+
+                return json(response, 200, await app.extensions(user));
+            }
 
             if (typeof body.enabled !== "boolean") {
                 throw new HttpError(400, "enabled must be true or false");
             }
 
-            await app.setExtensionEnabled(user, second, body.enabled);
+            if (
+                !body.enabled &&
+                !isDeepStrictEqual(
+                    body.dependents ?? [],
+                    npmDetails(app).get(second)?.dependents ?? [],
+                )
+            ) {
+                throw new HttpError(
+                    409,
+                    "The extensions that need this one changed. Check Installed before turning it off.",
+                );
+            }
+
+            if (body.undo === undefined) {
+                await app.setExtensionEnabled(user, second, body.enabled);
+            } else if (body.enabled) {
+                throw new HttpError(400, "undo only turns an extension off");
+            } else {
+                await app.customizations.undo(user, second, body.undo);
+            }
 
             return json(response, 200, await app.extensions(user));
+        }
+
+        // A one-use customization receipt never enters the loader or the drop-ins' status file.
+        if (
+            first === "extensions" &&
+            second !== undefined &&
+            third === "browser" &&
+            method === "POST"
+        ) {
+            requireOwner(user);
+
+            if (user.sessions !== undefined) {
+                throw new HttpError(403, "You were invited to one session.");
+            }
+
+            const body = await readJson<Record<string, unknown>>(request, 2048);
+            const current =
+                "nonce" in body || "outcome" in body
+                    ? app.customizations.receipt(user, second, body)
+                    : app.loader.browserSays(second, body);
+
+            return json(response, 200, { current });
         }
 
         if (

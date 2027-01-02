@@ -5,8 +5,7 @@
  * is shown those calls as `artifact` with `inline: true` (`legacyInline`), so it does not repeat a name it cannot call. The index and the bodies are durable documents committed together with
  * the call, so a replayed call finds the version it already wrote instead of writing another.
  */
-import { createHash } from "node:crypto";
-import { extname, join, resolve } from "node:path";
+import { extname } from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { arr, bool, obj, opt, str } from "@earendil-works/pi-schema";
 import type { Message } from "@earendil-works/pi-ai";
@@ -18,28 +17,11 @@ import {
     section,
     type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import {
-    ArtifactAssetDoc,
-    ArtifactBodyDoc,
-    type ArtifactAsset,
-    type ArtifactMeta,
-    ArtifactsDoc,
-    type ArtifactType,
-    type ArtifactVersion,
-} from "../docs.ts";
-import { keepAssets, nextVersion } from "../artifacts.ts";
-import { APP_ROOT } from "../config.ts";
-import { openNoFollow } from "../no-follow.ts";
-import type { PocketHost } from "../host.ts";
-import { localFolder } from "../design/files.ts";
-import { folders } from "../folders.ts";
-import { assetName, assetType } from "../http/artifact-assets.ts";
-import { expandHome, workspaceScheme } from "../paths.ts";
-
-export const MAX_BYTES = 2_000_000;
-export const MAX_ASSET_BYTES = 5_000_000;
-export const MAX_ASSETS_BYTES = 20_000_000;
-export const MAX_ASSETS = 200;
+import type { Host, Web } from "pi-pocket";
+import type { ArtifactsService, ArtifactType } from "pi-pocket/api/artifacts";
+import { BRIDGE_GUIDE } from "pi-pocket/api/creation-guides";
+export { BRIDGE_GUIDE };
+export { MAX_ASSETS, MAX_BYTES, MAX_ASSET_BYTES, MAX_ASSETS_BYTES } from "pi-pocket/api/artifacts";
 
 export function slugify(value: string): string {
     return value
@@ -50,118 +32,50 @@ export function slugify(value: string): string {
         .slice(0, 64);
 }
 
-/** Agent-local files, not browser file access: parent links are allowed, the final file must not be a link. */
-async function readFileBytes(path: string, limit: number): Promise<Buffer> {
-    const handle = await openNoFollow(path);
-
-    try {
-        const info = await handle.stat();
-
-        if (!info.isFile()) {
-            throw new Error("Artifact paths must name a regular file.");
-        }
-
-        if (info.size > limit) {
-            throw new Error(`Files are limited to ${limit} bytes.`);
-        }
-
-        // Read at most one byte beyond the limit, even when the file grows after stat.
-        const buffer = Buffer.alloc(limit + 1);
-        let size = 0;
-
-        while (true) {
-            const { bytesRead } = await handle.read(buffer, size, buffer.length - size, null);
-
-            if (bytesRead === 0) {
-                break;
-            }
-
-            size += bytesRead;
-
-            if (size > limit) {
-                throw new Error(`Files are limited to ${limit} bytes.`);
-            }
-        }
-
-        // Do not retain the full limit-sized backing allocation for each small bundle file.
-        return Buffer.from(buffer.subarray(0, size));
-    } finally {
-        await handle.close();
-    }
-}
-
-async function readArtifact(path: string): Promise<string> {
-    const bytes = await readFileBytes(path, MAX_BYTES);
-
-    try {
-        if (bytes.includes(0)) {
-            throw new Error("Binary data");
-        }
-
-        return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    } catch {
-        throw new Error("Artifact paths must contain UTF-8 text, not binary data.");
-    }
-}
-
 const DESIGN_FILES = {
     "ds/tokens.css": "css",
     "ds/tailwind.css": "tailwind",
     "ds/components.css": "components",
 } as const;
 
-/**
- * Adds the compiled `.pi/design/dist/` files that `content` links and the call does not bring or drop. It reads files
- * before the commit, so a replayed call finds what it wrote. Returns notes for the result text.
- */
+/** The project contributes only the stylesheets this page actually links. */
 async function attachDesignSystem(
-    content: string,
-    prepared: Map<string, { asset: ArtifactAsset; bytes: Buffer }>,
-    removed: readonly string[],
-    cwd: string | undefined,
-): Promise<string[]> {
-    const wanted = (Object.keys(DESIGN_FILES) as (keyof typeof DESIGN_FILES)[]).filter(
-        (name) => content.includes(name) && !prepared.has(name) && !removed.includes(name),
-    );
-
-    if (wanted.length === 0) {
-        return [];
-    }
-
+    wanted: string[],
+    load: () => Promise<import("pi-pocket/api/design").DesignSystem | undefined>,
+    notes: string[],
+): Promise<Record<string, string>> {
     let system;
 
     try {
-        system = cwd === undefined ? undefined : await folders.read(cwd, "designSystem", cwd);
+        system = await load();
     } catch (error) {
-        return [
+        notes.push(
             `The page links ${wanted.join(", ")}, but the design system could not be read: ${(error as Error).message}`,
-        ];
+        );
+
+        return {};
     }
 
     if (system === undefined) {
-        return [
+        notes.push(
             `The page links ${wanted.join(", ")}, but this project has no design system (.pi/design/), so the link will not load. Create one with design_system init, or remove the link.`,
-        ];
-    }
+        );
 
-    for (const name of wanted) {
-        const bytes = Buffer.from(system.compiled[DESIGN_FILES[name]], "utf8");
-
-        prepared.set(name, {
-            asset: {
-                hash: createHash("sha256").update(bytes).digest("hex"),
-                size: bytes.length,
-                type: assetType(name),
-            },
-            bytes,
-        });
+        return {};
     }
 
     const errors = system.problems.filter((problem) => problem.level === "error").length;
 
-    return [
+    notes.push(
         `Attached ${wanted.join(", ")} from the design system "${system.name}" (a snapshot of now; publish again to refresh).${errors > 0 ? ` The system has ${errors} error${errors === 1 ? "" : "s"}: run design_system validate.` : ""}`,
-    ];
+    );
+
+    return Object.fromEntries(
+        wanted.map((name) => [
+            name,
+            system.compiled[DESIGN_FILES[name as keyof typeof DESIGN_FILES]],
+        ]),
+    );
 }
 
 function pathType(path: string): ArtifactType | undefined {
@@ -208,16 +122,14 @@ function applyEdits(
 }
 
 /** The bullet about `inline`, for sessions whose tool has it. */
-const INLINE_GUIDE = `- inline: true shows the page as a card in your reply, for a small piece the person uses right there (a calculator, a chart, a form). Write it for a narrow column with no fixed height: the card grows up to 900 px, then scrolls. Without inline, the person opens it: for a whole page, a game, Markdown, or SVG. Only a call you make directly shows a card, not one inside codemode. An inline id stays HTML: use a new id for Markdown or SVG. Its result says which version it made: after an update, say what changed and do not repeat the page.
+const INLINE_GUIDE = `- inline: true shows the page as a card in your reply, for a small piece the person uses right there (a calculator, a chart, a form). Write it for a narrow column with no fixed height: the card grows up to 900 px, then scrolls. Without inline, the person opens it: a whole page, game, Markdown, or SVG. Only a direct call shows a card, not one inside codemode. An inline id stays HTML; use a new id for Markdown or SVG. Its result gives the version it made: after an update, say what changed and do not repeat the page.
 `;
-
-export const BRIDGE_GUIDE = join(APP_ROOT, "src", "server", "guides", "artifact-bridge.md");
 
 const guide = (inline: boolean) =>
     `Use the artifact tool for results to see rendered, not read: demos, games, charts, diagrams, reports; not for plain answers or project files.
-- HTML runs in a sandboxed frame on the user's device (often a phone), with no access to this app, its cookies, or the parent page. Make it self-contained, responsive (a viewport meta tag), and touch-friendly, with loading and error states (window.onerror).
+- HTML runs in a sandboxed frame on the user's device (often a phone), with no access to this app, its cookies, or the parent page. Make it self-contained, responsive (a viewport meta tag), touch-friendly, with loading and error states (window.onerror).
 - Load libraries from a CDN by full URL (https://esm.sh, https://cdn.jsdelivr.net); bare specifiers need an import map.
-- For a page that puts a message in the person's message box or keeps its state across reloads and devices, read ${BRIDGE_GUIDE} first.
+- For a page that puts a message in the person's message box or keeps state across reloads and devices, read ${BRIDGE_GUIDE} first.
 - Send edits for small fixes. Give path to publish a local file without repeating it; everyone in the conversation can open the copy.
 ${inline ? INLINE_GUIDE : ""}`.trimEnd();
 
@@ -240,6 +152,7 @@ type PublishArgs = {
  * Publish a version (`inline`: HTML only, and the result says the page shows as a card in the reply). The commit is idempotent per call, so a rerun after a crash is harmless.
  */
 async function publish(
+    host: Host,
     args: PublishArgs,
     api: Parameters<Exec>[1],
     context: Parameters<Exec>[2],
@@ -251,19 +164,12 @@ async function publish(
         throw new Error("The id must contain letters or digits.");
     }
 
-    const index = (await api.snapshot(ArtifactsDoc, api.conversationId, context)) ?? {
-        items: {},
-    };
-    const previous = Object.hasOwn(index.items, id) ? (index.items[id] as ArtifactMeta) : undefined;
+    const artifacts = host.artifacts.tool(api, context);
+    const previous = await artifacts.status(id);
     const notHtml = (type: ArtifactType) =>
         new Error(`Artifact ${id} is ${type}, not HTML: publish it without inline.`);
-
-    // A replay of this very call, not another call of the same task (codemode makes several in one).
-    const mine = (version: { taskId: unknown; callId?: string }) =>
-        version.taskId === api.taskId && (version.callId ?? api.callId) === api.callId;
-    const replayed = previous?.versions.find(mine);
-    let version = replayed?.version;
-    let notes: string[] = [];
+    let version = previous?.replay;
+    const notes: string[] = [];
 
     if (inline && version === undefined && previous !== undefined && previous.type !== "html") {
         throw notHtml(previous.type);
@@ -290,7 +196,7 @@ async function publish(
             );
         }
 
-        let content: string;
+        let content: string | undefined;
         // The version that edits apply to: it must still be there when they commit.
         let base: number | undefined;
         let type: ArtifactType = inline ? "html" : (args.type ?? previous?.type ?? "html");
@@ -313,260 +219,37 @@ async function publish(
             }
 
             type = inferred;
-            const agent = await api.agent(context);
-
-            if (workspaceScheme(agent.cwd ?? "") !== undefined) {
-                throw new Error("A remote session's files are not on this machine: give content.");
-            }
-
-            const path = resolve(agent.cwd ?? process.cwd(), expandHome(args.path));
-
-            content = await readArtifact(path);
         } else if (args.content !== undefined) {
             content = args.content;
         } else if (args.edits !== undefined && args.edits.length > 0) {
-            const latest = previous?.versions.at(-1);
+            base = previous?.latest;
 
-            if (latest === undefined) {
+            if (base === undefined) {
                 throw new Error(`There is no artifact ${id} to edit yet; send content.`);
             }
 
-            base = latest.version;
-
-            const body = await api.snapshot(
-                ArtifactBodyDoc,
-                api.conversationId,
-                `${id}@${latest.version}`,
-                context,
-            );
-
-            content = applyEdits(body?.content ?? "", args.edits);
-        } else {
-            throw new Error("Give either content or edits.");
+            content = applyEdits((await artifacts.body(id, base)) ?? "", args.edits);
         }
 
-        if (Buffer.byteLength(content) > MAX_BYTES) {
-            throw new Error(`Artifacts are limited to ${MAX_BYTES} bytes.`);
-        }
-
-        if (args.group !== undefined && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(args.group)) {
-            throw new Error("The group must be a lowercase kebab-case slug.");
-        }
-
-        if (args.group !== undefined && args.group.length > 64) {
-            throw new Error("The group is limited to 64 characters.");
-        }
-
-        if (
-            (args.assets?.length ?? 0) > MAX_ASSETS ||
-            (args.removeAssets?.length ?? 0) > MAX_ASSETS
-        ) {
-            throw new Error(`Give at most ${MAX_ASSETS} assets or removals.`);
-        }
-
-        for (const name of args.removeAssets ?? []) {
-            if (!assetName(name)) {
-                throw new Error(`Invalid asset name: ${name}`);
-            }
-        }
-
-        const prepared = new Map<string, { asset: ArtifactAsset; bytes: Buffer }>();
-        let preparedSize = 0;
-
-        for (const entry of args.assets ?? []) {
-            if (!assetName(entry.name) || prepared.has(entry.name)) {
-                throw new Error(`Invalid or repeated asset name: ${entry.name}`);
-            }
-
-            if ((entry.path === undefined) === (entry.content === undefined)) {
-                throw new Error(`Asset ${entry.name}: give exactly one of path or content.`);
-            }
-
-            let bytes: Buffer;
-
-            if (entry.path !== undefined) {
-                if (entry.path.trim() === "") {
-                    throw new Error("Give a local file path.");
-                }
-
-                const agent = await api.agent(context);
-
-                if (workspaceScheme(agent.cwd ?? "") !== undefined) {
-                    throw new Error(
-                        "A remote session's files are not on this machine: give content.",
-                    );
-                }
-
-                const path = resolve(agent.cwd ?? process.cwd(), expandHome(entry.path));
-
-                bytes = await readFileBytes(path, MAX_ASSET_BYTES);
-            } else {
-                if (Buffer.byteLength(entry.content!, "utf8") > MAX_ASSET_BYTES) {
-                    throw new Error(`Assets are limited to ${MAX_ASSET_BYTES} bytes each.`);
-                }
-
-                bytes = Buffer.from(entry.content!, "utf8");
-            }
-
-            if (bytes.length > MAX_ASSET_BYTES) {
-                throw new Error(`Assets are limited to ${MAX_ASSET_BYTES} bytes each.`);
-            }
-
-            preparedSize += bytes.length;
-
-            if (preparedSize > MAX_ASSETS_BYTES) {
-                throw new Error(`Bundle assets are limited to ${MAX_ASSETS_BYTES} bytes.`);
-            }
-
-            prepared.set(entry.name, {
-                asset: {
-                    hash: createHash("sha256").update(bytes).digest("hex"),
-                    size: bytes.length,
-                    type: assetType(entry.name),
-                },
-                bytes,
-            });
-        }
-
-        if (type === "html" && content.includes("ds/")) {
-            let cwd: string | undefined;
-
-            try {
-                cwd = localFolder((await api.agent(context)).cwd);
-            } catch {
-                // No session folder to look in: the page keeps its link.
-            }
-
-            notes = await attachDesignSystem(content, prepared, args.removeAssets ?? [], cwd);
-            preparedSize = [...prepared.values()].reduce(
-                (total, each) => total + each.bytes.length,
-                0,
-            );
-
-            if (preparedSize > MAX_ASSETS_BYTES) {
-                throw new Error(`Bundle assets are limited to ${MAX_ASSETS_BYTES} bytes.`);
-            }
-        }
-
-        version = await api.commit(async (tx) => {
-            const doc = await tx.doc(ArtifactsDoc, api.conversationId);
-            const current = Object.hasOwn(doc.items, id) ? doc.items[id] : undefined;
-            const again = current?.versions.find(mine);
-
-            if (again !== undefined) {
-                return again.version;
-            }
-
-            // Edits made on a version that was deleted while this call read it would bring its page back, also
-            // under an artifact published again with the same id (its numbers never repeat a deleted one's).
-            if (
-                base !== undefined &&
-                (current === undefined || !current.versions.some((each) => each.version === base))
-            ) {
-                throw new Error(`Artifact ${id} was deleted; send content.`);
-            }
-
-            if (inline && current !== undefined && current.type !== "html") {
-                throw notHtml(current.type);
-            }
-
-            if (args.path !== undefined && current !== undefined) {
-                if (args.type !== undefined && args.type !== current.type) {
-                    throw new Error("A path cannot change an existing artifact's type.");
-                }
-
-                type = current.type;
-            }
-
-            // A card in a reply names a version, and the page it gets is by the artifact's type: so it stays HTML.
-            if (
-                current !== undefined &&
-                current.type !== type &&
-                current.versions.some((each) => each.inline === true)
-            ) {
-                throw new Error(
-                    `Artifact ${id} has versions shown as cards in replies, so it stays HTML: publish the ${type} under a new id.`,
-                );
-            }
-
-            const assets: Record<string, ArtifactAsset> = Object.fromEntries(
-                Object.entries(current?.versions.at(-1)?.assets ?? {}),
-            );
-
-            for (const name of args.removeAssets ?? []) {
-                delete assets[name];
-            }
-
-            for (const [name, value] of prepared) {
-                Object.defineProperty(assets, name, {
-                    value: value.asset,
-                    enumerable: true,
-                    writable: true,
-                    configurable: true,
-                });
-            }
-
-            if (Object.keys(assets).length > MAX_ASSETS) {
-                throw new Error(`One version keeps at most ${MAX_ASSETS} assets.`);
-            }
-
-            if (
-                Object.values(assets).reduce((total, asset) => total + asset.size, 0) >
-                MAX_ASSETS_BYTES
-            ) {
-                throw new Error(`Bundle assets are limited to ${MAX_ASSETS_BYTES} bytes.`);
-            }
-
-            for (const { asset, bytes } of prepared.values()) {
-                await tx.doc(ArtifactAssetDoc, asset.hash, { base64: bytes.toString("base64") });
-            }
-
-            if (prepared.size > 0) {
-                await keepAssets(
-                    tx,
-                    [...prepared.values()].map(({ asset }) => asset.hash),
-                );
-            }
-
-            const next = nextVersion(doc, id);
-            const record: ArtifactVersion = {
-                version: next,
-                taskId: api.taskId,
-                callId: api.callId,
-                size: Buffer.byteLength(content),
-                createdAt: Date.now(),
-                ...(inline ? { inline: true as const } : {}),
-                ...(Object.keys(assets).length > 0 ? { assets } : {}),
-            };
-
-            if (current === undefined) {
-                doc.items[id] = { title: args.title, type, versions: [record] };
-            } else {
-                current.title = args.title;
-                current.type = type;
-                current.versions.push(record);
-            }
-
-            const meta = doc.items[id]!;
-
-            if (args.group !== undefined) {
-                meta.group = args.group;
-            }
-
-            if (args.kind !== undefined) {
-                meta.kind = args.kind;
-            }
-
-            const body = await tx.doc(ArtifactBodyDoc, api.conversationId, `${id}@${next}`, {
-                content,
-            });
-
-            if (body.content !== content) {
-                body.content = content;
-            }
-
-            return next;
-        }, context);
+        version = await artifacts.publish({
+            id,
+            title: args.title,
+            inline,
+            type,
+            content,
+            path: args.path,
+            inferred: args.type === undefined,
+            base,
+            group: args.group,
+            kind: args.kind,
+            assets: args.assets,
+            removeAssets: args.removeAssets,
+            links: {
+                names: Object.keys(DESIGN_FILES),
+                resolve: (wanted) =>
+                    attachDesignSystem(wanted, () => host.design.tool(api, context).read(), notes),
+            },
+        });
     }
 
     return {
@@ -596,7 +279,7 @@ const bundleParameters = {
                 {
                     name: str({
                         description:
-                            "Relative path in the bundle, up to 200 characters, with no . or .. segment.",
+                            "Relative path in the bundle, up to 200 characters, no . or .. segment.",
                     }),
                     path: opt(str({ description: "A local file, binary too." })),
                     content: opt(str({ description: "UTF-8 text, instead of path." })),
@@ -605,7 +288,7 @@ const bundleParameters = {
             ),
             {
                 description:
-                    "Files the page loads by relative URL, added or replaced by name; earlier ones stay. Up to 5 MB each, 20 MB per version.",
+                    "Files the page loads by relative URL, added or replaced by name; others stay. Up to 5 MB each, 20 MB per version.",
             },
         ),
     ),
@@ -687,7 +370,8 @@ export function withoutInline(tool: ToolRegistration): ToolRegistration {
     } as ToolRegistration;
 }
 
-export default function createArtifacts(_host: PocketHost) {
+export default function createArtifacts(host: Host, web?: Web) {
+    web?.provide({ withoutInline } satisfies ArtifactsService, { capability: "artifacts" });
     const artifact = defineTool({
         name: "artifact",
         description:
@@ -714,7 +398,7 @@ export default function createArtifacts(_host: PocketHost) {
         ),
         // The commit in publish() is idempotent per call, so a rerun after a crash is harmless.
         replay: "safe",
-        execute: (args, api, context) => publish(args, api, context, args.inline === true),
+        execute: (args, api, context) => publish(host, args, api, context, args.inline === true),
     });
 
     return defineExtension({

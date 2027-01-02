@@ -11,6 +11,7 @@ The version goes up only when a change breaks something that modules use. Additi
 - **Why 2:** Pi Durable 1.2 renamed the result field of a tool from `content` to `output`. Pi Pocket still reads `content` from the `execute` of a drop-in's tool. But a hook (`afterTool`) or a wrap (`wrapTool`) that returns `content` gives the model an empty result, with no error.
 - **The oldest supported version is 1.** A module that exports `pocketApi = 1`, or no `pocketApi`, still loads. A module for an older version than 1 does not load.
 - **A module that returns `output` exports `pocketApi = 2`.** Pi Pocket 0.18 then refuses it with a clear message, and does not give the model an empty result.
+- **The manifest has its own version.** The manifest's `api` (3 for the beta 5 model) is the version of the manifest, not of the extension API. The extension API stays 2: `pocketApi` goes up only when a change breaks modules, and beta 5 only adds. A module with a manifest of `api: 3` exports `pocketApi = 2`, or none.
 
 Since 0.21.0, document definitions should name `checkpointWhen` in every `defineDoc` or `defineDocFamily` call. When it is missing, Pi Pocket supplies `checkpointWhen: () => false` for older drop-ins, and logs the module and the document kind. Explicit policies stay as they are. Since 0.21.0 (Pi Durable 1.4), a task must not use `TaskRuntime.sleep()`: it must wait with durable `sleepUntil()` checkpoints.
 
@@ -41,12 +42,38 @@ The browser reads `pocketApi` after it imports the browser module. Thus keep the
 Each member in the reference and in [types/pocket.d.ts](../../../types/pocket.d.ts) has two marks:
 
 - **Since 0.14.0**: the first release of Pi Pocket that has the member. A pre-release counts as its release. In the types file, this is `@since`.
+- **Unreleased**: the member is in development builds only (`@since unreleased`). No published version is implied.
 - **Stable**: the member changes only as the stability policy says.
 - **Experimental**: the member can change, or go, in any minor release (`0.15.0`), but never in a patch release (`0.14.1`). See A4 and A14 in [API stability](../policies/api-stability.md#experimental). In the types file, this is `@experimental`. In 0.14.0, `host.linkedSessions` is the only experimental member.
 
-Some members of the host are **internal**: only Pi Pocket's built-in modules use them. They are not in the types file. They can change in any release. [host](host.md#internal-members) lists them.
+**Internal** code, such as the app's private service implementations, is not a module API. Both bundled modules and drop-ins use the [same host](host.md#host-boundary).
 
 ## Older and newer Pi Pocket
+
+### Customization since 1.0.0
+
+The features in this list first appear in 1.0.0-beta.1. They are experimental. The extension API version stays at 2.
+
+- [Points and services](../points.md): `definePoint`, `contribute`, `usePoint`, `provide`, `use`, and `onService`.
+- On the server: [`host.canSteer`](host.md#cansteer), [`host.ownerOnlySession`](host.md#owneronlysession), `access` in [`web.settings`](web.md#settings), [tool reviews](host.md#approvals), [shared utilities](types.md#server-imports), [provider lookup](web.md#provide) and [cleanup reasons](web.md#ondispose).
+- For models: [`host.registerNativeProvider`](host.md#registernativeprovider), [`requestPlace`](host.md#requestplace), [`agentEnv`](host.md#agentenv), [`installOnnxRuntime`](host.md#installonnxruntime), and the event `session.accepted`.
+- For conversations and work: [cards](host.md#cards), [Relay](host.md#relay), [PiP](host.md#pip), [schedules](host.md#schedules), [watches](host.md#watches), [agent runs](host.md#agentruns) and [persisted script calls](../tools.md#persisted-script-calls).
+- For creation: [artifacts](host.md#artifacts), [design](host.md#design) and [widgets](host.md#widgets).
+- For the session list: the service [`core:session-list`](pocket.md#sessionlistservice), [its points](../points.md#the-session-lists-points), and `tab`, `kept`, `show`, `keep`, and `find` in the view `sessions`.
+- For home: the part `List`, and the service [`core:home`](pocket.md#homeservice).
+- [`pocket.style`](pocket.md#style) gives a promise of whether the stylesheet applies.
+- [Navigation](../views.md#navigation-the-rail-and-a-phones-bottom-bar) has ordered entries and session shortcuts. [`useScrollMore`](pocket.md#usescrollmore) tracks vertical scrolling.
+- [Workspace](../views.md#workspace-the-whole-window) can show several live sessions side by side. [Workbench](../../examples/workbench.ts) and [Next up](../../examples/workbench-next.ts) show how two modules can share a workspace.
+- For the conversation: [individual steps](../views.md#individual-steps), [tool cards](../points.md#tool-cards), [PiP](../points.md#pip) and [Assistant](../views.md#assistant-the-voice-screen).
+- For other screens and their controls: [navigation menus](../points.md#navigation-menus), [boards and peek tiles](../views.md#running-the-running-now-board), [artifacts and widgets](../points.md#artifacts-and-widgets), [automations](../points.md#background-commands-schedules-and-watches) and [Browser](../points.md#the-browser-screen).
+- Pieces for panels: [`HtmlPreview`](pocket.md#htmlpreview) and the ones after it.
+- In the web app: [views](../views.md), the navigation rail slot, [`openHome`](pocket.md#openhome), [file viewers](../file-viewers.md), and [mention sources](../mentions.md).
+- In the server and browser modules: [personal preferences](../services-settings.md#personal-preferences).
+- On existing registrations: [action keys](../action-keys.md) and [tool results](../tool-calls.md#draw-the-result). Older apps ignore those optional fields.
+
+1.0.0-beta.2 adds experimental support for versioned records, versioned browser services, screen contracts, layers and drafts in step extras, views and layers. 1.0.0-beta.3 adds replaceable editors and transcripts, independent interactive panes, screen controllers and protected control layouts, portable layouts, workspace and group sharing, typed record queries and indexes, and npm application bundles. 1.0.0-beta.4 adds the [depth features](web.md#depth-features), each there only while it is on: owned stores (`web.store`), agent facets (`web.agentFacet`, `web.agentRpc`), machine builds (`host.buildExtension`, `host.loadNativeAddon`), [Knots](../knots.md) (`web.defineKnotType`, `web.defineKnotInterface`, `web.knots`, `host.knots`), and wider records with named joins and live queries (`pocket.watchQuery`). 1.0.0-beta.5 adds the [manifest](../model.md) (`api: 3`), [`web.data`](web.md#data), `web.native`, `ctx.data` and `ctx.use` in the agent entry, and `pi-pocket/testing`. It marks `web.records`, `web.store`, `withDurable`, `web.agentFacet`, `ctx.serviceCall` and `host.loadNativeAddon` deprecated: they work in beta 5, and beta 6 removes them. The reference marks features from all five betas **Since 1.0.0**.
+
+Check each function where you use it, such as `pocket.contribute?.(…)`. For example, `pocket.view?.(spec)` leaves the built-in view in place if the browser has no `view`. Test `web.preferences` separately on the server. If a feature is essential, tell the owner when it is missing. If a gallery entry needs one of these features, set `minPocket` to `1.0.0`.
 
 ### Members that are new
 

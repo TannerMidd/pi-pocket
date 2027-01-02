@@ -4,6 +4,7 @@
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** The first line of a `tsconfig.json` Pi Pocket made: it refreshes only such a file, never the owner's own. */
 const CONFIG_MARK =
@@ -105,27 +106,8 @@ export function writeDropInConfig(
         return;
     }
 
-    const paths = Object.fromEntries(
-        Object.entries(packageModules).flatMap(([name, modules]) => pathsOf(name, modules)),
-    );
-    const typeRoots = [...new Set(Object.values(packageModules))]
-        .map((modules) => join(modules, "@types"))
-        .filter((folder) => existsSync(join(folder, "node")))
-        .map((folder) => folder.replaceAll("\\", "/"));
     const config = {
-        compilerOptions: {
-            target: "esnext",
-            // Not `nodenext`: with no `package.json` of type module here, it reads each drop-in as CommonJS, where
-            // `import.meta` and top-level `await` are errors. Node runs them as ES modules.
-            module: "esnext",
-            moduleResolution: "bundler",
-            strict: true,
-            noEmit: true,
-            allowImportingTsExtensions: true,
-            skipLibCheck: true,
-            ...(typeRoots.length === 0 ? {} : { typeRoots }),
-            paths,
-        },
+        compilerOptions: dropInCompilerOptions(packageModules),
         exclude: ["node_modules", ".pocket-packages"],
     };
     const content = CONFIG_MARK + JSON.stringify(config, undefined, 4) + "\n";
@@ -133,4 +115,36 @@ export function writeDropInConfig(
     if (content !== current) {
         writeFileSync(file, content);
     }
+}
+
+/** The editor and the isolated author check must resolve the same public API. */
+export function dropInCompilerOptions(packageModules: Readonly<Record<string, string>>) {
+    // Match the package's self references, including when the drop-in folder has no links at all.
+    const appPath = (path: string) =>
+        fileURLToPath(new URL(path, import.meta.url)).replaceAll("\\", "/");
+    const paths = {
+        ...Object.fromEntries(
+            Object.entries(packageModules).flatMap(([name, modules]) => pathsOf(name, modules)),
+        ),
+        "pi-pocket": [appPath("../../types/pocket.d.ts")],
+        "pi-pocket/api/*": [appPath("./api/*.ts")],
+    };
+    const typeRoots = [...new Set(Object.values(packageModules))]
+        .map((modules) => join(modules, "@types"))
+        .filter((folder) => existsSync(join(folder, "node")))
+        .map((folder) => folder.replaceAll("\\", "/"));
+
+    return {
+        target: "esnext",
+        // Not `nodenext`: with no `package.json` of type module here, it reads each drop-in as CommonJS, where
+        // `import.meta` and top-level `await` are errors. Node runs them as ES modules.
+        module: "esnext",
+        moduleResolution: "bundler",
+        strict: true,
+        noEmit: true,
+        allowImportingTsExtensions: true,
+        skipLibCheck: true,
+        ...(typeRoots.length === 0 ? {} : { typeRoots }),
+        paths,
+    };
 }

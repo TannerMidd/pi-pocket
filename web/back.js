@@ -15,6 +15,10 @@
 
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { LIST_OVER, TOUCH_WIDE } from "./wide.js";
+import { pageAt } from "./page-address.js";
+import { inPane, paneHistory } from "./pane-context.js";
+
+const history = inPane ? paneHistory(window.history) : globalThis.history;
 
 /** The open layers, oldest first: `{ close, gone, shown }`. */
 const layers = [];
@@ -27,11 +31,13 @@ const SETTLE_MS = 40;
 /** How long a traversal this module asked for may take to arrive; one that cannot happen never does. */
 const TRAVERSE_MS = 500;
 
-let routeListener = () => {};
+const routeListeners = [];
+const routeListener = () => routeListeners.forEach((run) => run());
+const routeHere = () => pageAt(location)?.href ?? location.pathname;
 
-/** Hear when going back or forward changes the route: store.js shows the conversation it names. */
+/** A traversal restores the session first, then any page on that session. */
 export function onRoute(listener) {
-    routeListener = listener;
+    routeListeners.push(listener);
 }
 
 // ─── History, one step at a time ──────────────────────────────────────────────────
@@ -50,21 +56,57 @@ let expected = null;
 /** Route changes the app shows already whose turn in `chain` has not come: each writes its own address. */
 let routesWaiting = 0;
 
+// A browser navigation (an address typed, a bookmark) leaves the old document usable until the new
+// one arrives. A layer closed meanwhile must not take its entry back off: that history.go cancels
+// the navigation, and the person stays where they were. Watch only while layers have entries: a
+// beforeunload listener can cost a page its back/forward cache in some browsers.
+let departure = null;
+
+function leaving(event) {
+    departure = event;
+}
+
+function resumeLayers() {
+    if (departure) {
+        departure = null;
+        settle();
+    }
+}
+
+addEventListener("pageshow", resumeLayers);
+window.navigation?.addEventListener("navigateerror", resumeLayers);
+
+/**
+ * How long a traversal that came late is still taken for this module's, not the person's. A browser can hold a
+ * traversal back while the page is busy (after a reload, say); asked again, it would go back twice (F bug 7).
+ */
+const LATE_MS = 5000;
+/** A traversal that did not arrive in `TRAVERSE_MS`: where it lands (`layers`), its `follow`, and until when. */
+let late = null;
+
 /**
  * Go `delta` entries through history and wait until there. With `follow`, the traversal should stay on the route the
  * app shows, and should it land on another one, the app follows the address, unless a newer route waits its turn.
+ * Resolves true when it arrived, and false when it did not arrive in time: then it is never asked again, and its
+ * popstate, should it come, is still this module's (`late`).
  */
 function traverse(delta, { follow = false } = {}) {
+    const landing = depth() + delta;
+
     return new Promise((resolve) => {
-        const done = () => {
+        const done = (arrived) => {
             clearTimeout(timer);
             expected = null;
-            resolve();
+            resolve(arrived);
         };
 
-        const timer = setTimeout(done, TRAVERSE_MS);
+        const timer = setTimeout(() => {
+            late = { layers: landing, follow, until: performance.now() + LATE_MS };
+            done(false);
+        }, TRAVERSE_MS);
 
-        expected = { done, follow };
+        late = null;
+        expected = { done: () => done(true), follow };
         history.go(delta);
     });
 }
@@ -84,7 +126,15 @@ async function reconcile() {
         const at = depth();
 
         if (at > layers.length) {
-            await traverse(layers.length - at, { follow: true });
+            // A listener that asks the person to confirm can keep the page: then history follows as usual.
+            if (departure && !departure.defaultPrevented && !departure.returnValue) {
+                return;
+            }
+
+            // One that did not arrive is not asked again: its popstate settles history when it comes.
+            if (!(await traverse(layers.length - at, { follow: true }))) {
+                return;
+            }
         } else {
             if (at < layers.length && !touched()) {
                 if (!waitingForTap) {
@@ -96,6 +146,10 @@ async function reconcile() {
                 }
 
                 return;
+            }
+
+            if (!inPane && layers.length) {
+                addEventListener("beforeunload", leaving);
             }
 
             for (let count = at + 1; count <= layers.length; count++) {
@@ -146,18 +200,42 @@ function settle() {
 }
 
 addEventListener("popstate", (event) => {
-    if (expected) {
-        const { done, follow } = expected;
+    departure = null;
 
-        done();
+    if (!depth()) {
+        removeEventListener("beforeunload", leaving);
+    }
 
-        if (follow && routesWaiting === 0 && location.pathname !== shown) {
-            shown = location.pathname;
+    // A traversal of this module's that came late: where it was to land, and soon enough. Anything else is the person's.
+    const lateOne =
+        !expected &&
+        late !== null &&
+        performance.now() < late.until &&
+        (event.state?.pocket?.layers ?? 0) === late.layers;
+
+    if (expected || lateOne) {
+        const { follow } = expected ?? late;
+
+        if (expected) {
+            expected.done();
+        }
+
+        late = null;
+
+        if (follow && routesWaiting === 0 && routeHere() !== shown) {
+            shown = routeHere();
             routeListener();
+        }
+
+        // History may still stand for more layers than are open: settle it, now that it moves again.
+        if (lateOne) {
+            settle();
         }
 
         return;
     }
+
+    late = null;
 
     // The browser showed back as it does (Safari's swipe slides the page before): what closes goes at once, not again.
     if (event.hasUAVisualTransition) {
@@ -168,10 +246,17 @@ addEventListener("popstate", (event) => {
     // The person went back or forward: the layers above the entry it landed on close first, on the route they were
     // opened over, then the route changes (a panel it shows again stays open). Forward goes further from the session
     // list; anything else counts as back.
-    const back = event.state?.pocket?.back;
+    const here = routeHere();
+    let back = event.state?.pocket?.back;
 
-    if (location.pathname !== shown) {
-        shown = location.pathname;
+    // A fragment typed into the address bar on this document can bypass the plain-link handler.
+    if (!event.state?.pocket && here.includes("#x/") && here !== shown) {
+        back = typeof shownBack === "number" ? shownBack + depth() + 1 : undefined;
+        history.replaceState({ pocket: { layers: 0, back, from: shown } }, "", location.href);
+    }
+
+    if (here !== shown) {
+        shown = here;
         heading(
             event.hasUAVisualTransition
                 ? "shown"
@@ -308,6 +393,8 @@ addEventListener(
 export function addLayer(close, { shown = true } = {}) {
     const layer = { close, gone: false, shown };
 
+    // Stopping a browser load need not fire navigateerror. A new opening uses the stack again.
+    departure = null;
     layers.push(layer);
     moved();
     settle();
@@ -420,8 +507,7 @@ function carried() {
  * The route this one was opened over (a path), whose entry is under this route's, so `popRoute` goes back there.
  * Undefined when not known, or while history has not caught up with the route the app shows.
  */
-export const routeUnder = () =>
-    location.pathname === shown ? history.state?.pocket?.from : undefined;
+export const routeUnder = () => (routeHere() === shown ? history.state?.pocket?.from : undefined);
 
 // ─── Routes ───────────────────────────────────────────────────────────────────────
 
@@ -429,7 +515,9 @@ export const routeUnder = () =>
 const HOME = "/";
 
 /** The route the app shows, ahead of history while layers come off for a new one; how far back the list is from it. */
-let shown = location.pathname;
+let shown = routeHere();
+
+export const shownRoute = () => shown;
 let shownBack = history.state?.pocket?.back;
 let routeTimer = 0;
 let homeRequest = 0;
@@ -441,7 +529,7 @@ let homeRequest = 0;
 function guardRoot() {
     if (
         !homeScreen() ||
-        location.pathname !== HOME ||
+        routeHere() !== HOME ||
         layers.length > 0 ||
         history.state?.pocket?.guard
     ) {
@@ -622,12 +710,24 @@ export function startHistory({ home }) {
     started = true;
 
     if (pocket && !pocket.listUnder) {
+        // Chromium can keep a push made as a reload commits, but not the entries under it. Rebuild the layers
+        // from what opens, rather than backing out of the app or leaving Back with nowhere to go.
+        const nav = window.navigation;
+
+        if (
+            pocket.layers > 0 &&
+            nav?.currentEntry &&
+            !nav.entries()[nav.currentEntry.index - pocket.layers]?.sameDocument
+        ) {
+            history.replaceState({ ...history.state, pocket: { ...pocket, layers: 0 } }, "");
+        }
+
         settle();
 
         return;
     }
 
-    if (location.pathname === HOME) {
+    if (routeHere() === HOME) {
         history.replaceState({ pocket: { layers: 0, back: 0 } }, "", location.href);
         guardRoot();
     } else if (home) {
@@ -697,5 +797,11 @@ function listUnderOnFirstTap() {
 
 /** Change the address without a new entry (dropping a query the app has read), keeping what this module wrote. */
 export function replaceAddress(path) {
+    const here = routeHere();
+
     history.replaceState(history.state, "", path);
+
+    if (shown === here) {
+        shown = routeHere();
+    }
 }

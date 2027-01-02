@@ -1,17 +1,8 @@
 // Appearance: the theme and the colors, and how the app looks and moves.
 import { WHAT } from "./workspaces.js";
 import { useEffect, useRef, useState } from "preact/hooks";
-import {
-    actions,
-    api,
-    attempt,
-    closeSheet,
-    drafts,
-    navigate,
-    notify,
-    openSheet,
-    store,
-} from "../store.js";
+import { api, attempt, closeSheet, notify, openSheet, store } from "../store.js";
+import { startThemeEdit } from "../customize.js";
 import {
     BASE_LOOK,
     chooseLook,
@@ -34,24 +25,40 @@ import {
     MIN_TEXT,
     STEP_TEXT,
 } from "../theme.js";
-import { layoutItems, move, resetSlot, setShown, SLOTS } from "../slots.js";
+import { replaces, screenRows } from "../screen-view.js";
 import { html, Icon, Sheet, Switch } from "../ui.js";
-import { pipAvailable } from "../pip.js";
+import { keyHint } from "../keys.js";
+import {
+    passagePreferences,
+    plainPassagePreferences,
+    plainWindowPreferences,
+    windowPreferences,
+} from "../pip-settings.js";
 import { QUOTE_STYLES, quoteStyleOf } from "../quote-box.js";
 import { galleryAvailable } from "./gallery.js";
-import { memoryAvailable } from "./memory.js";
+import { LayoutParts, resetAll, SettingRow } from "./layout.js";
+import { settingsRows } from "../settings-rows.js";
 
 // Key hints are for people with a keyboard: a touch screen has none.
 const touch = matchMedia("(pointer: coarse)").matches;
+
+/** The colors in use. "Desktop" on a server without an Omarchy desktop shows Tokyo Night. */
+const colorsOn = (id) =>
+    prefs().theme === id ||
+    (id === "tokyo-night" && prefs().theme === "desktop" && !store.state.desktopTheme);
+
+/** Every choice of colors, in the order of the cards. */
+const colorIds = (desktop) => [
+    ...(desktop ? ["desktop"] : []),
+    ...themeIds(),
+    ...folderPaletteIds(),
+];
 
 /** A theme as a card: a tiny Hyprland desktop drawn in its own colors. */
 export function ThemeCard({ id, desktop = false }) {
     const palette = paletteOf(id);
     const vars = varsStyle(themeVars(palette));
-    // "Desktop" on a server without an Omarchy desktop shows Tokyo Night.
-    const on =
-        prefs().theme === id ||
-        (id === "tokyo-night" && prefs().theme === "desktop" && !store.state.desktopTheme);
+    const on = colorsOn(id);
     const dots = ["--o-red", "--o-yellow", "--o-green", "--o-cyan", "--o-blue", "--o-magenta"];
     const desk = html`<div class="tc-desk">
         <div class="tc-win"><i></i><i></i><i class="lit"></i></div>
@@ -186,16 +193,6 @@ function Duplicate({ from, label, colors = false, onDone }) {
     </form>`;
 }
 
-/** Start a session in one of the owner's themes, with a message that says where its guide is. */
-async function editWithPi(id) {
-    const { cwd, draft } = await api(`themes/${encodeURIComponent(id)}/edit`);
-    const { id: conversationId } = await actions.createSession(cwd);
-
-    drafts.set(conversationId, draft);
-    closeSheet();
-    navigate(conversationId);
-}
-
 /** The owner's tools for the theme in use: copy it, change it with Pi, or remove it. */
 function LookTools() {
     const [naming, setNaming] = useState(false);
@@ -232,7 +229,7 @@ function LookTools() {
         ${
             look &&
             !look.builtIn &&
-            html`<button class="button" onClick=${() => attempt(() => editWithPi(id))}>
+            html`<button class="button" onClick=${() => attempt(() => startThemeEdit(id))}>
                     <${Icon} name="sparkle" size=${14} /> Edit with Pi
                 </button>
                 ${
@@ -471,7 +468,7 @@ function ColorsTools() {
         </button>
         ${
             own &&
-            html`<button class="button" onClick=${() => attempt(() => editWithPi(own.id))}>
+            html`<button class="button" onClick=${() => attempt(() => startThemeEdit(own.id))}>
                     <${Icon} name="sparkle" size=${14} /> Edit with Pi
                 </button>
                 <button class="button ghost" onClick=${remove}>Remove</button>`
@@ -550,92 +547,132 @@ function chooseDensity(density, event) {
     });
 }
 
-function SettingRow({ title, detail, children }) {
-    return html`<div class="setting-row">
-        <div class="setting-text">
-            <span>${title}</span>
-            ${detail && html`<span>${detail}</span>`}
-        </div>
-        ${children}
-    </div>`;
+/** The sheet's parts: tabs where there is no room for two columns, all in view where there is. */
+const SETTINGS = {
+    density: ["comfortable", "compact", "tight"],
+    motion: ["auto", "full", "fluid", "reduced"],
+    width: ["comfortable", "wide", "full"],
+    sidebar: ["open", "rail"],
+    sessionsBy: ["folder", "workspace"],
+    showThinking: THINKING_MODES.map(([value]) => value),
+    tiling: [true, false],
+    sessionDetails: [true, false],
+    sessionTabs: [true, false],
+    foldActivity: [true, false],
+    quoteReply: [true, false],
+    waitForUpdates: [true, false],
+};
+
+// Keep the choices and their effects together. No writable property names come from a module.
+function preferences(p) {
+    const rows = screenRows("setting", Object.entries(SETTINGS), ([id, options]) => ({
+        id,
+        value: String(p[id]),
+        options: Object.freeze(options.map(String)),
+    }));
+
+    return {
+        model: { settings: rows.list },
+        actions: {
+            set(id, value) {
+                const option = rows.find(id)?.[1].find((each) => String(each) === value);
+
+                if (option !== undefined) {
+                    setPrefs({
+                        [id]: option,
+                        ...(id === "sessionsBy" && { group: "folder" }),
+                        ...(id === "sessionTabs" && { sidebar: option ? "rail" : "open" }),
+                        ...(id === "showThinking" &&
+                            option !== "off" && { showThinkingLast: option }),
+                    });
+                }
+            },
+        },
+    };
 }
 
-/**
- * One slot's items, as Layout lists them: each with a switch to show or hide it and arrows to move it, the app's own and
- * extensions' alike. Fixed ones (the menu, Lancet Guard) always show, in their place. Saved in this browser.
- */
-function SlotLayout({ slot }) {
-    const list = layoutItems(slot);
-    const movable = list.filter(({ item }) => !item.fixed).map(({ item }) => item.id);
-    const changed = Object.keys(prefs().layout?.[slot] ?? {}).length > 0;
+const TABS = [
+    ["theme", "Theme"],
+    ["layout", "Layout"],
+    ["conversation", "Conversation"],
+];
 
-    return html`<div class="label slot-label">
-            <span>${SLOTS[slot].label}</span>
-            ${
-                changed &&
-                html`<button class="button ghost small" onClick=${() => resetSlot(slot)}>
-                    Reset
-                </button>`
-            }
-        </div>
-        <div class="sheet-list slot-layout" data-slot=${slot}>
-            ${list.map(({ item, hidden, hiddenBy }) => {
-                const at = movable.indexOf(item.id);
-                const detail = [
-                    item.module && `From ${item.module}`,
-                    item.note,
-                    hiddenBy && `Hidden by ${hiddenBy}`,
-                    item.fixed && "Always shown",
-                ]
-                    .filter(Boolean)
-                    .join(" · ");
-
-                return html`<${SettingRow} key=${item.id} title=${item.label} detail=${detail}>
-                    ${
-                        !item.fixed &&
-                        html`<div class="slot-moves">
-                            <button
-                                class="icon-button"
-                                aria-label=${`Move ${item.label} earlier`}
-                                disabled=${at <= 0}
-                                onClick=${() => move(slot, item.id, -1)}
-                            >
-                                <${Icon} name="chevron" size=${16} class="slot-earlier" />
-                            </button>
-                            <button
-                                class="icon-button"
-                                aria-label=${`Move ${item.label} later`}
-                                disabled=${at === movable.length - 1}
-                                onClick=${() => move(slot, item.id, 1)}
-                            >
-                                <${Icon} name="chevron" size=${16} />
-                            </button>
-                        </div>
-                        <${Switch}
-                            on=${!hidden}
-                            label=${`Show ${item.label}`}
-                            onChange=${() => setShown(slot, item.id, hidden)}
-                        />`
-                    }
-                <//>`;
-            })}
-        </div>`;
-}
-
+/** `openSheet({ type: "appearance", tab, area })`: at one of the tabs, and in Layout at a part of the app (`layout.js`). */
 export function AppearanceSheet() {
     const p = prefs();
     const desktop = store.state.desktopTheme;
+    const { sheet } = store.state;
+    const { tab: asked, area } = sheet?.type === "appearance" ? sheet : {};
+    const wanted = asked ?? (area ? "layout" : "theme");
+    const [tab, setTab] = useState(wanted);
 
     useEffect(() => () => preview(null), []);
+    // A link to another place in the sheet, while it is open.
+    useEffect(() => setTab(wanted), [wanted, area]);
+
+    // The same sections and choices for a person's own view of this sheet. The ids are the themes' own, so it can name
+    // the ones it is for. Each choice goes through the list as it is now.
+    const describe = () => {
+        const themes = screenRows("theme", colorIds(desktop), (id) => ({
+            id,
+            name: paletteOf(id).name,
+            light: paletteOf(id).colors.mode === "light",
+            current: colorsOn(id),
+        }));
+        const looks = screenRows("look", lookIds(), (id) => ({
+            id,
+            name: lookInfo(id)?.name ?? id,
+            usable: lookInfo(id)?.usable === true,
+            current: (p.look ?? BASE_LOOK) === id,
+        }));
+
+        return {
+            model: { themes: themes.list, looks: looks.list, textSize: textSizeOf(p.text) },
+            replace: () => preferences(p),
+            actions: {
+                chooseTheme: (id) => themes.find(id) && chooseTheme(id),
+                chooseLook: (id) => looks.find(id) && lookInfo(id)?.usable && chooseLook(id),
+                setTextSize: (size) =>
+                    Number.isFinite(size) && setPrefs({ text: textSizeOf(size) }),
+            },
+            parts: {
+                Themes: () => html`<${AppearanceThemes} desktop=${desktop} />`,
+                Layout: () => html`<${AppearanceLayout} p=${p} desktop=${desktop} area=${area} />`,
+                Conversation: () => html`<${AppearanceConversation} p=${p} />`,
+            },
+        };
+    };
 
     return html`<${Sheet}
         title="Appearance"
         onClose=${closeSheet}
         wide=${true}
-        className="appearance-sheet"
+        className=${`appearance-sheet show-${tab}`}
+        actions=${
+            replaces("appearance") &&
+            html`<button class="button ghost small" onClick=${resetAll}>Reset all</button>`
+        }
+        describe=${describe}
     >
+        <div class="segmented appearance-tabs" role="group" aria-label="Show">
+            ${TABS.map(
+                ([value, label]) => html`<button
+                    class=${tab === value ? "on" : ""}
+                    aria-pressed=${tab === value}
+                    onClick=${(event) => {
+                        event.currentTarget.closest(".sheet-body").scrollTop = 0;
+                        setTab(value);
+                    }}
+                >
+                    ${label}
+                </button>`,
+            )}
+        </div>
         <${AppearanceThemes} desktop=${desktop} />
-        <${AppearanceSettings} p=${p} desktop=${desktop} />
+        <div class="appearance-settings">
+            <${AppearanceLayout} p=${p} desktop=${desktop} area=${area} />
+            <${AppearanceConversation} p=${p} />
+        </div>
     <//>`;
 }
 
@@ -684,9 +721,8 @@ function AppearanceThemes({ desktop }) {
         ${owner && html`<${FontTools} />`}
         <div class="label">Colors</div>
         <div class="theme-grid">
-            ${desktop && html`<${ThemeCard} id="desktop" desktop=${true} />`}
-            ${[...themeIds(), ...folderPaletteIds()].map(
-                (id) => html`<${ThemeCard} key=${id} id=${id} />`,
+            ${colorIds(desktop).map(
+                (id) => html`<${ThemeCard} key=${id} id=${id} desktop=${id === "desktop"} />`,
             )}
         </div>
         ${owner && html`<${ColorsTools} />`}
@@ -694,9 +730,10 @@ function AppearanceThemes({ desktop }) {
     </div>`;
 }
 
-function AppearanceSettings({ p, desktop }) {
-    return html`<div class="appearance-settings">
-        <div class="label">Layout and motion</div>
+function AppearanceLayout({ p, desktop, area }) {
+    return html`<div class="appearance-layout">
+        <${LayoutParts} key=${area} area=${area} />
+        <div class="label">Window</div>
         <div class="sheet-list">
             <${SettingRow} title="Tiled windows" detail="Wide screens: pane gaps and active border">
                 <${Switch}
@@ -722,16 +759,7 @@ function AppearanceSettings({ p, desktop }) {
                     )}
                 </div>
             <//>
-            <${SettingRow}
-                title="Peek tiles"
-                detail=${`Active sessions beside this one${touch ? "" : " (Alt+P)"}`}
-            >
-                <${Switch}
-                    on=${p.peeks}
-                    label="Peek tiles"
-                    onChange=${() => setPrefs({ peeks: !p.peeks })}
-                />
-            <//>
+            ${settingsRows("window")}
             ${
                 desktop?.wallpaper &&
                 html`<${SettingRow}
@@ -788,26 +816,7 @@ function AppearanceSettings({ p, desktop }) {
                     )}
                 </div>
             <//>
-            ${
-                pipAvailable() &&
-                html`<${SettingRow} title="PiP" detail="Corner window or full conversation view">
-                    <div class="segmented">
-                        ${[
-                            ["floating", "Floating"],
-                            ["board", "Board"],
-                        ].map(
-                            ([value, label]) =>
-                                html`<button
-                                    class=${p.pip === value ? "on" : ""}
-                                    aria-pressed=${p.pip === value}
-                                    onClick=${() => setPrefs({ pip: value })}
-                                >
-                                    ${label}
-                                </button>`,
-                        )}
-                    </div>
-                <//>`
-            }
+            ${settingsRows("placement", windowPreferences, plainWindowPreferences)}
             <${SettingRow}
                 title="Motion"
                 detail="Auto follows your system setting; Fluid adds spring motion"
@@ -824,30 +833,6 @@ function AppearanceSettings({ p, desktop }) {
                                 class=${p.motion === value ? "on" : ""}
                                 aria-pressed=${p.motion === value}
                                 onClick=${() => setPrefs({ motion: value })}
-                            >
-                                ${label}
-                            </button>`,
-                    )}
-                </div>
-            <//>
-            <${SettingRow}
-                title="Text size"
-                detail=${`Conversation text (${MIN_TEXT}–${MAX_TEXT} px)`}
-            >
-                <${TextSize} size=${textSizeOf(p.text)} />
-            <//>
-            <${SettingRow} title="Width" detail="Wide screens only">
-                <div class="segmented">
-                    ${[
-                        ["comfortable", "Comfortable"],
-                        ["wide", "Wide"],
-                        ["full", "Full"],
-                    ].map(
-                        ([value, label]) =>
-                            html`<button
-                                class=${(p.width ?? "comfortable") === value ? "on" : ""}
-                                aria-pressed=${(p.width ?? "comfortable") === value}
-                                onClick=${() => setPrefs({ width: value })}
                             >
                                 ${label}
                             </button>`,
@@ -883,12 +868,41 @@ function AppearanceSettings({ p, desktop }) {
                 />
             <//>
         </div>
+    </div>`;
+}
+
+function AppearanceConversation({ p }) {
+    return html`<div class="appearance-conversation">
         <div class="label">Conversation</div>
         <div class="sheet-list">
             <${SettingRow}
+                title="Text size"
+                detail=${`Conversation text (${MIN_TEXT}–${MAX_TEXT} px)`}
+            >
+                <${TextSize} size=${textSizeOf(p.text)} />
+            <//>
+            <${SettingRow} title="Width" detail="Wide screens only">
+                <div class="segmented">
+                    ${[
+                        ["comfortable", "Comfortable"],
+                        ["wide", "Wide"],
+                        ["full", "Full"],
+                    ].map(
+                        ([value, label]) =>
+                            html`<button
+                                class=${(p.width ?? "comfortable") === value ? "on" : ""}
+                                aria-pressed=${(p.width ?? "comfortable") === value}
+                                onClick=${() => setPrefs({ width: value })}
+                            >
+                                ${label}
+                            </button>`,
+                    )}
+                </div>
+            <//>
+            <${SettingRow}
                 title="Show thinking"
                 detail=${
-                    `Live and finished thoughts${touch ? "" : " · Alt+T"}.` +
+                    `Live and finished thoughts${touch ? "" : keyHint("core:thinking")}.` +
                     " Folded keeps a thought's words shut until you open it"
                 }
             >
@@ -919,29 +933,7 @@ function AppearanceSettings({ p, desktop }) {
                     onChange=${() => setPrefs({ foldActivity: !p.foldActivity })}
                 />
             <//>
-            ${
-                memoryAvailable() &&
-                html`<${SettingRow}
-                    title="Lessons in folded activity"
-                    detail="Pending lessons: show Approve card or count badge"
-                >
-                    <div class="segmented">
-                        ${[
-                            ["card", "Card"],
-                            ["badge", "Badge"],
-                        ].map(
-                            ([value, label]) =>
-                                html`<button
-                                    class=${(p.foldedLessons ?? "card") === value ? "on" : ""}
-                                    aria-pressed=${(p.foldedLessons ?? "card") === value}
-                                    onClick=${() => setPrefs({ foldedLessons: value })}
-                                >
-                                    ${label}
-                                </button>`,
-                        )}
-                    </div>
-                <//>`
-            }
+            ${settingsRows("conversation")}
             <${SettingRow}
                 title="Reply to a passage"
                 detail="Show a Reply button when selecting text in Pi's replies"
@@ -972,19 +964,7 @@ function AppearanceSettings({ p, desktop }) {
                     </div>
                 <//>`
             }
-            ${
-                pipAvailable() &&
-                html`<${SettingRow}
-                    title="Ask PiP about a passage"
-                    detail="Show a PiP button when selecting text in Pi's replies"
-                >
-                    <${Switch}
-                        on=${p.askPipQuote}
-                        label="Ask PiP about a passage"
-                        onChange=${() => setPrefs({ askPipQuote: !p.askPipQuote })}
-                    />
-                <//>`
-            }
+            ${settingsRows("passages", passagePreferences, plainPassagePreferences)}
             <${SettingRow}
                 title="Wait for updates"
                 detail="Wait for fresh updates before showing a session you return to"
@@ -995,9 +975,6 @@ function AppearanceSettings({ p, desktop }) {
                     onChange=${() => setPrefs({ waitForUpdates: !p.waitForUpdates })}
                 />
             <//>
-        </div>
-        <div class="label">Status line</div>
-        <div class="sheet-list">
             <${SettingRow} title="Reply speed" detail="Show tokens/sec and time to first token">
                 <${Switch}
                     on=${p.speed}
@@ -1006,7 +983,6 @@ function AppearanceSettings({ p, desktop }) {
                 />
             <//>
         </div>
-        ${Object.keys(SLOTS).map((slot) => html`<${SlotLayout} key=${slot} slot=${slot} />`)}
         ${
             !touch &&
             html`<button

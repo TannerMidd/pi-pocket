@@ -2,7 +2,9 @@
 // (the Web Speech API). Words show in the box as they are heard and stay once the recognizer settles on them; nothing is
 // ever sent by itself. Chrome sends the audio to Google's servers to be recognised; Safari on iOS has it too; Firefox
 // has none, and there the mic shows only with a module's recognizer.
+import { control, decisionProps } from "./control-view.js";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { keyHint } from "./keys.js";
 import { notify } from "./store.js";
 import { html, Icon } from "./ui.js";
 
@@ -292,7 +294,7 @@ export function useDictation(box, onText, { top = false, place = null, conversat
                 }
             },
             start() {
-                const element = box.current;
+                let element = box.current;
 
                 // A read-only box's words are not to change (a send on its way holds them).
                 if (!element || element.readOnly || !voiceAvailable()) {
@@ -332,7 +334,7 @@ export function useDictation(box, onText, { top = false, place = null, conversat
                 // the person is.
                 let moving = false;
 
-                const focused = () => document.activeElement === element;
+                const focused = () => document.activeElement === (element.field ?? element);
                 const selected = () => [element.selectionStart, element.selectionEnd];
 
                 const rebase = () => {
@@ -385,6 +387,9 @@ export function useDictation(box, onText, { top = false, place = null, conversat
 
                 recognition.onresult = (event) => {
                     const results = event.results;
+
+                    // Another view laid the box out anew while it listened: the same draft, in a new field.
+                    element = box.current ?? element;
 
                     if (
                         element.value !== written ||
@@ -676,13 +681,26 @@ export function MicButton({ dictation, class: className = "", size = 17, part, d
 
     const { listening, toggle } = dictation;
     const by = fromModule()?.label;
+    const hint = keyHint("core:dictation");
     const title = listening
-        ? "Listening: tap to stop (Alt+V)"
+        ? `Listening: tap to stop${hint}`
         : by
-          ? `Dictate with ${by} (Alt+V)`
-          : "Dictate (Alt+V)";
+          ? `Dictate with ${by}${hint}`
+          : `Dictate${hint}`;
+
+    const icon = html`<${Icon} name="mic" size=${size} />`;
+    const custom = control(
+        "mic",
+        { Icon: icon },
+        {
+            active: listening,
+            busy: disabled,
+            optional: { Label: listening ? "Listening" : "Dictate" },
+        },
+    );
 
     return html`<button
+        ...${decisionProps(custom, "mic")}
         type="button"
         class=${`icon-button mic-button ${listening ? "listening" : ""} ${className}`}
         data-part=${part}
@@ -693,6 +711,6 @@ export function MicButton({ dictation, class: className = "", size = 17, part, d
         onMouseDown=${(event) => event.preventDefault()}
         onClick=${toggle}
     >
-        <${Icon} name="mic" size=${size} />
+        ${custom?.body ?? icon}
     </button>`;
 }

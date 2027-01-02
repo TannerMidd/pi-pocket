@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "find-exact",
+        "api": 2,
+        "server": "find-exact.ts",
+        "browser": {
+            "entry": "find-exact.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}

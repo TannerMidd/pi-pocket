@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
     browserModuleState,
     leaveSafeMode,
@@ -7,10 +7,13 @@ import {
     safeMode,
 } from "../extension-ui.js";
 import { useBack } from "../back.js";
-import { api, attempt, openSheet, store } from "../store.js";
+import { customizeExtension, reviewHeldEdit } from "../customize.js";
+import { api, attempt, onExtensionEvent, openSheet, store } from "../store.js";
 import { Collapse, focusLost, html, Icon, Loader, shortPath, Switch } from "../ui.js";
 import { ACCESS_WORDS, galleryAvailable } from "./gallery.js";
 import { iconOf, stateOf, summaryOf } from "./extension-library-model.js";
+import { RecordRecovery } from "./record-recovery.js";
+import { ModuleData } from "./extension-data.js";
 
 /** What Lancet Guard does here, given the module's switch and Pi's own setting. */
 export function guardNote(module, guard) {
@@ -113,7 +116,7 @@ function SettingChoice({ id, field, value, disabled, invalid, describedBy, onCha
     const selected = field.choices.find((choice) => choice.value === value);
 
     return html`<div class="ext-setting-choice">
-        <span aria-hidden="true">${selected?.label ?? value}</span>
+        <span aria-hidden="true">${selected?.label ?? "Choose…"}</span>
         <${Icon} name="down" size=${16} />
         <select
             id=${id}
@@ -123,6 +126,7 @@ function SettingChoice({ id, field, value, disabled, invalid, describedBy, onCha
             aria-describedby=${describedBy}
             onChange=${onChange}
         >
+            ${!selected && html`<option disabled value="">Choose…</option>`}
             ${field.choices.map(
                 (choice) => html`<option value=${choice.value}>${choice.label}</option>`,
             )}
@@ -130,37 +134,103 @@ function SettingChoice({ id, field, value, disabled, invalid, describedBy, onCha
     </div>`;
 }
 
-/**
- * A module's settings (`web.settings`), for the owner: each field as the module declared it, saved together. A secret
- * shows only whether it is set; typing a new one replaces it, and resetting puts its default back.
- */
-function ModuleSettings({ module, onChanged }) {
+/** The same personal controls under Appearance and in the installed module's inspector. */
+export function ExtensionPreferences({ module } = {}) {
+    const modules = store.state.server?.ui?.filter(
+        (item) => item.preferences && (!module || item.module === module),
+    );
+
+    if (!store.state.me || !modules?.length) {
+        return null;
+    }
+
+    return html`<div>
+        ${!module && html`<div class="label">Your extension preferences</div>`}
+        ${modules.map(
+            (item) => html`<${Preferences}
+                key=${`${store.state.me.id}:${item.module}`}
+                module=${item.module}
+                title=${module ? "Your preferences" : item.title}
+            />`,
+        )}
+    </div>`;
+}
+
+function Preferences({ title, module }) {
+    // Do not fetch each form on opening Appearance. Keep unsaved edits when it folds.
+    const [loaded, setLoaded] = useState(false);
+
+    return html`<details
+        class="ext-inspector-details"
+        onToggle=${(event) => event.currentTarget.open && setLoaded(true)}
+    >
+        <summary>${title}</summary>
+        ${loaded && html`<${ModuleSettings} module=${module} personal />`}
+    </details>`;
+}
+
+/** The module's declared fields, saved together. Only the owner's settings can include secrets. */
+function ModuleSettings({ module, onChanged, personal = false }) {
     const [shown, setShown] = useState(null);
     const [draft, setDraft] = useState({});
     const [error, setError] = useState(null);
     const [busy, setBusy] = useState(false);
     const [saved, setSaved] = useState(false);
     const [invalid, setInvalid] = useState(null);
-    const path = `extension-settings/${encodeURIComponent(module)}`;
-    const errorId = `ext-settings-error-${module}`;
-    const fieldId = (name) => `ext-setting-${module}-${name}`;
+    const rev = useRef(0);
+    const id = useId();
+    const path = `extension-${personal ? "preferences" : "settings"}/${encodeURIComponent(module)}`;
+    const errorId = `ext-settings-error-${personal ? id : module}`;
+    const fieldId = (name) => `ext-setting-${personal ? id : module}-${name}`;
 
     useEffect(() => {
-        // Only the answer for the module shown now: a slower one for another module never takes its place.
-        let live = true;
+        // A late answer never replaces a newer one. A change from another tab keeps this tab's draft.
+        const read = async () => {
+            const request = ++rev.current;
+
+            try {
+                const answer = await api(path);
+
+                if (request === rev.current) {
+                    setShown(answer);
+                    setError(null);
+                    // A new declaration can remove a field while its form is open.
+                    setDraft((current) =>
+                        Object.fromEntries(
+                            Object.entries(current).filter(([name]) =>
+                                Object.hasOwn(answer.values, name),
+                            ),
+                        ),
+                    );
+                }
+            } catch (failure) {
+                if (request === rev.current) {
+                    setError(failure.message);
+                }
+            }
+        };
+
+        const stop =
+            personal &&
+            onExtensionEvent((message) => {
+                if (message.module === module && message.event === "pocket:preferences") {
+                    void read();
+                }
+            });
 
         setShown(null);
         setDraft({});
         setError(null);
-        api(path).then(
-            (answer) => live && setShown(answer),
-            (failure) => live && setError(failure.message),
-        );
+        void read();
 
         return () => {
-            live = false;
+            rev.current++;
+
+            if (stop) {
+                stop();
+            }
         };
-    }, [module]);
+    }, [path]);
 
     if (error && !shown) {
         return html`<div class="error-box small">${error}</div>`;
@@ -170,7 +240,7 @@ function ModuleSettings({ module, onChanged }) {
         return html`<${Loader} label="Settings" />`;
     }
 
-    // What a field shows: the owner's change, the default when they asked for it back (null), or the value now.
+    // What a field shows: the draft, the default when asked for (null), or the value now.
     const value = (field) => {
         if (!Object.hasOwn(draft, field.name)) {
             return shown.values[field.name] ?? "";
@@ -233,10 +303,16 @@ function ModuleSettings({ module, onChanged }) {
         );
 
         try {
-            setShown(await api(path, change, { method: "PUT" }));
+            const request = ++rev.current;
+            const answer = await api(path, change, { method: "PUT" });
+
+            if (request === rev.current) {
+                setShown(answer);
+            }
+
             setDraft({});
             setSaved(true);
-            await onChanged();
+            await onChanged?.();
         } catch (failure) {
             // The server names the field it refused first (`extension-settings.ts`).
             const field = shown.fields.find((each) =>
@@ -341,7 +417,7 @@ function ModuleSettings({ module, onChanged }) {
                 aria-disabled=${busy || Object.keys(draft).length === 0 ? "true" : undefined}
                 onClick=${save}
             >
-                ${busy ? "Saving…" : "Save settings"}
+                ${busy ? "Saving…" : personal ? "Save preferences" : "Save settings"}
             </button>
             <span class="small muted" role="status">${saved ? "Saved." : ""}</span>
         </div>
@@ -360,6 +436,10 @@ function WebPart({ module }) {
         web.routes.length > 0 && `routes:\n${web.routes.join("\n")}`,
         web.commands?.length > 0 && `commands: ${web.commands.join(", ")}`,
         web.client && `browser module for ${ACCESS_WORDS[web.client] ?? web.client}`,
+        web.transcript && "chosen views can read transcript history and live tool data",
+        web.editor && "a chosen editor can read unsent drafts",
+        web.screens &&
+            "chosen screens can read searches, results, filenames, settings and form text, and navigate reviews",
         web.publicPage && "pages for anyone with a link, no sign-in",
         web.service && "a service for other modules",
     ].filter(Boolean);
@@ -435,6 +515,14 @@ export function switchQuestion(module) {
     const dropIn = module.source === "drop-in";
 
     if (module.enabled) {
+        if (dropIn && module.dependents?.length) {
+            return {
+                text: `These extensions need ${module.title} and may stop working: ${module.dependents.join(", ")}.`,
+                keep: "Keep it on",
+                go: "Turn off",
+            };
+        }
+
         return !dropIn && module.file === "guard.ts"
             ? {
                   text: "bash, background, write, and edit calls will run without checks in every session here. Pi's own setting stays as it is.",
@@ -446,7 +534,12 @@ export function switchQuestion(module) {
 
     if (dropIn) {
         return {
-            text: "It runs inside the server with your rights, in every session. Lancet Guard does not check its code. Turn it on only if you trust its code.",
+            text: [
+                module.browserReview,
+                "It runs inside the server with your rights, in every session. Lancet Guard does not check its code. Turn it on only if you trust its code.",
+            ]
+                .filter(Boolean)
+                .join(" "),
             keep: "Not now",
             go: "Turn on",
         };
@@ -501,6 +594,29 @@ function description(module) {
     return text.split(/`([^`\n]+)`/).map((part, i) => (i % 2 ? html`<code>${part}</code>` : part));
 }
 
+function EditFile({ file, conflict }) {
+    if (!conflict) {
+        return html`<div class="muted small">${file}</div>`;
+    }
+
+    const { base, installed, draft, held } = conflict;
+    const source = !installed ? "Removed" : !base ? "Added" : "Changed";
+    const status =
+        draft === undefined
+            ? "Draft unreadable"
+            : draft === null
+              ? "Missing from draft"
+              : draft === held
+                ? "Draft matches held edit"
+                : "Draft differs from held edit";
+
+    return html`<div class="small">
+        <div class="mono">${file}</div>
+        <div>${source} in the update · ${status}</div>
+        <div class="muted">${`Previous source: ${base?.slice(0, 8) ?? "none"} · Installed: ${installed?.slice(0, 8) ?? "none"}`}</div>
+    </div>`;
+}
+
 export function ModuleInspector(props) {
     return html`<${Inspector} key=${props.module.file} ...${props} />`;
 }
@@ -512,6 +628,7 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
     const cancel = useRef(null);
     const trigger = useRef(null);
     const dropIn = module.source === "drop-in";
+    const edit = owner && !dropIn && module.edit;
     const guard = !dropIn && module.file === "guard.ts";
     const claude = !dropIn && module.file === CLAUDE_BILLING;
     const pip = !dropIn && module.file === "pip.ts";
@@ -525,9 +642,11 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
         ? "Built in"
         : installed
           ? "Gallery"
-          : installed === null
-            ? "Local drop-in"
-            : "Drop-in";
+          : module.npm
+            ? module.npm
+            : installed === null
+              ? "Local drop-in"
+              : "Drop-in";
     const note = guard && data?.guard ? guardNote(module, data.guard) : null;
     const profileNote = !dropIn && NEW_PROFILE_NOTES[module.file];
     const settings = owner && module.enabled && (guard || pip || module.web?.settings);
@@ -646,13 +765,13 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
             (openable.length > 0 || locations.length > 0 || commands.length > 0) &&
             html`<div class="ext-inspector-open">
                 ${openable.map(
-                    (point) => html`<button
+                    (point, at) => html`<button
                         type="button"
                         class="button small"
-                        key=${`${point.kind}:${point.label}`}
+                        key=${at}
                         onClick=${point.open}
                     >
-                        Open ${point.label}
+                        ${point.action}
                     </button>`,
                 )}
                 ${
@@ -684,9 +803,58 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
                 cancel=${cancel}
                 busy=${busy}
                 onKeep=${() => setConfirm(false)}
-                onGo=${() => mutate(path, { enabled: !module.enabled })}
+                onGo=${() =>
+                    mutate(path, {
+                        enabled: !module.enabled,
+                        dependents: module.dependents,
+                    })}
             />`}
         <//>
+        ${
+            edit &&
+            html`<section class="ext-inspector-section">
+            <h4>Built-in changes · ${edit.state}</h4>
+            ${edit.trial && html`<p class="muted small">Waiting for a browser to confirm this version.</p>`}
+            ${edit.summary && html`<p class="small">${edit.summary}</p>`}
+            ${
+                edit.conflicts &&
+                html`<p class="small">The update changed files you edited. The installed version runs with your current data. Review the draft before you reapply it.</p>`
+            }
+            ${edit.error && (!edit.conflicts || edit.state === "failed") && html`<p class="error-box small">${edit.error}</p>`}
+            ${edit.files.map(
+                (file) => html`<${EditFile}
+                key=${file}
+                file=${file}
+                conflict=${edit.conflicts?.find((each) => each.path === file)}
+            />`,
+            )}
+            ${
+                edit.revision &&
+                edit.state !== "original" &&
+                html`<div class="ext-inspector-open">
+                ${
+                    edit.conflicts &&
+                    !module.editLocked &&
+                    html`<button
+                        class="button small"
+                        disabled=${busy}
+                        onClick=${() => attempt(() => reviewHeldEdit(module.file, edit.revision))}
+                    >Review with Pi</button>`
+                }
+                ${
+                    edit.undo &&
+                    html`<button class="button small" disabled=${busy}
+                    onClick=${() => mutate(path, { edit: "undo", revision: edit.revision })}
+                >Undo</button>`
+                }
+                <button class="button small" disabled=${busy}
+                    onClick=${() => mutate(path, { edit: "original", revision: edit.revision })}
+                >Use original</button>
+                <span class="small muted">Changes apply to everyone who uses this extension.</span>
+            </div>`
+            }
+        </section>`
+        }
         ${module.error && html`<div class="error-box small">${module.error}</div>`}
         ${module.enabled && here?.status === "failed" && html`<div class="error-box small">In this browser: ${here.error}. Edit the module or reload the page to try again.</div>`}
         ${claude && module.enabled && html`<p class="small warn">${CLAUDE_ON}</p>`}
@@ -733,6 +901,9 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
             }
         </details>`
         }
+        ${module.enabled && html`<${ExtensionPreferences} module=${slug} />`}
+        ${owner && dropIn && !module.enabled && html`<${RecordRecovery} module=${slug} />`}
+        ${owner && html`<${ModuleData} module=${slug} />`}
         <details class="ext-inspector-details">
             <summary><${Icon} name="terminal" size=${15} /> Technical details</summary>
             <div class="small mono">${
@@ -763,6 +934,18 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
                         onClick=${() => mutate(`${path}/reload`, {})}
                     >
                         <${Icon} name="reload" size=${14} /> Reload
+                    </button>`
+                }
+                ${
+                    owner &&
+                    !galleryManaged &&
+                    dropIn &&
+                    installed === null &&
+                    html`<button
+                        class="button small"
+                        onClick=${() => attempt(() => customizeExtension(module.file))}
+                    >
+                        <${Icon} name="sparkle" size=${14} /> Edit with Pi
                     </button>`
                 }
                 ${

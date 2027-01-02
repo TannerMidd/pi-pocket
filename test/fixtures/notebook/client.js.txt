@@ -1,0 +1,59 @@
+export const pocketApi = 2;
+
+export default function notebook(pocket) {
+    const { html, useEffect, useRef, useState } = pocket;
+
+    function Notebook({ useDraft }) {
+        const field = useRef(null);
+        const [text, setText] = useDraft("entry", "", field);
+        const [notes, setNotes] = useState(null);
+        const [error, setError] = useState("");
+        const [busy, setBusy] = useState(false);
+
+        useEffect(() => {
+            const stop = new AbortController();
+
+            pocket.api("entries", undefined, { signal: stop.signal }).then(
+                (result) => setNotes(result.notes),
+                () => !stop.signal.aborted && setError("Could not open notes."),
+            );
+
+            return () => stop.abort();
+        }, []);
+
+        async function save() {
+            if (busy || !text.trim()) {
+                return;
+            }
+
+            setBusy(true);
+            setError("");
+
+            try {
+                const result = await pocket.api("entries", { text }, { method: "POST" });
+
+                setNotes(result.notes);
+                setText("");
+            } catch {
+                setError("Could not save note.");
+            } finally {
+                setBusy(false);
+            }
+        }
+
+        return html`<section aria-label="Private notes" style="padding:16px;max-width:38rem">
+            <textarea aria-label="New note" ref=${field} value=${text} maxLength="500"
+                rows="4" style="width:100%;box-sizing:border-box" disabled=${busy}
+                onInput=${(event) => setText(event.currentTarget.value)}></textarea>
+            <button class="button" style="min-height:44px" onClick=${save}
+                disabled=${busy || !notes || !text.trim()}>Save note</button>
+            ${error && html`<p role="alert">${error}</p>`}
+            <h3>Saved notes</h3>
+            ${!notes ? !error && "Loading…" : notes.length === 0 ? "No notes yet." :
+                html`<ol>${notes.map((note, i) => html`<li key=${i}>${note}</li>`)}</ol>`}
+        </section>`;
+    }
+
+    pocket.page({ id: "notes", title: "Notebook", draftVersion: "1", component: Notebook });
+    pocket.rail({ id: "notes", title: "Notebook", icon: "check", page: "notes" });
+}

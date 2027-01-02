@@ -1,0 +1,7 @@
+{
+    "name": "pi-pocket-compiler-fixture",
+    "private": true,
+    "devDependencies": {
+        "esbuild": "0.28.2"
+    }
+}

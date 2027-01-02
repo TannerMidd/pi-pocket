@@ -1,7 +1,6 @@
 // Ask someone's browser module: "Ask someone" under Pi's answers, the Questions sheet (drafts to edit and share, links
 // waiting for an answer, and answers to give Pi), a status item while a session has any, and how ask_someone's calls
 // show. It uses only `pocket`.
-import { Confirm } from "/model-confirm.js";
 
 export const pocketApi = 2;
 
@@ -54,7 +53,7 @@ async function copy(text) {
 }
 
 export default function setup(pocket) {
-    const { html, useEffect, useState } = pocket;
+    const { Confirm, html, useEffect, useState } = pocket;
 
     /** The questions of the session the tab shows, newest first, and the session they are of. */
     let questions = [];

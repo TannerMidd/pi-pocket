@@ -18,7 +18,10 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import type { ConversationId, ToolExecutionApi, ToolTaskInput } from "@earendil-works/pi-durable";
+import type { Web } from "pi-pocket";
+import type { ApprovalCall } from "../src/server/api/approvals.ts";
+import { linkedSessionsFor } from "../src/server/app/agents-api.ts";
 import { DecisionsDoc } from "../src/server/docs.ts";
 import { ownRequest, requestFor } from "../src/server/requests.ts";
 
@@ -271,6 +274,9 @@ for (const mode of ["on", "only"]) {
                         (await app.linkedSessions.list(worker)).some((row) => row.waiting),
                         false,
                     );
+                    await assert.rejects(app.answerApproval(card!.id, !allow, guest), {
+                        status: 403,
+                    });
                     assert.equal(await app.answerApproval(card!.id, allow, owner(app)), true);
                     await sent;
                     await until(
@@ -439,13 +445,32 @@ test("a changed working directory invalidates the lead card before delivery", as
     assert.ok(!existsSync(join(cwd, "moved.txt")));
 });
 
-test("Codemode Only shows the verified route and executes the exact command from a script", async () => {
+test("Codemode Only shows the verified route and executes the exact command from a script", async (t) => {
     app.setExtensionSettings(owner(app), "codemode", { mode: "only" });
+    const sent = t.mock.method(app.linkedSessions, "approveSend");
 
     try {
         const { worker, command, answer } = await request("only.txt", "codemode-only");
+        const [proposal, call, , provider] = sent.mock.calls[0]!.arguments;
+        const task = await app.harness.getTask(call.taskId, context);
+        const input = task!.input as ToolTaskInput;
+        const approve = linkedSessionsFor(app).approveSend!;
+        const reject = (candidate: ApprovalCall, request = proposal) =>
+            assert.rejects(
+                approve(provider as Web, request, candidate as ToolExecutionApi, context),
+                { status: 403, message: /cannot act for that session/ },
+            );
 
+        assert.equal(input.kind, "nested");
+        assert.equal(input.call.id, call.callId);
+        assert.equal(input.call.name, "team");
+        await reject({ ...call, callId: `${call.callId}/forged` });
+        await reject({ ...call, conversationId: worker });
+        // The enclosing script is live, but its intent is not the proposal.
+        await reject({ ...call, taskId: input.parent, callId: input.parentCallId });
+        await reject(call, { ...proposal, command: command + "-other" });
         await answer(true);
+        await reject(call);
         const result = await workerResult(worker);
 
         assert.equal(verified.get(command), true, result);
@@ -454,6 +479,24 @@ test("Codemode Only shows the verified route and executes the exact command from
     } finally {
         app.setExtensionSettings(owner(app), "codemode", { mode: "on" });
     }
+});
+
+test("the enclosing script's approval limit also covers a team command review", async (t) => {
+    const { lead, worker, to } = await team();
+    const before = await modelTexts(app, worker);
+    const limit = app.approvals.limit.bind(app.approvals);
+
+    t.mock.method(app.approvals, "limit", (call: ApprovalCall) => limit(call, 0, "script limit"));
+    // If a card escapes the limit, deny it so the model can finish and the assertion can fail.
+    const stop = app.approvals.subscribe(() => {
+        for (const card of app.approvals.forConversation(lead)) {
+            app.approvals.answer(card.id, { allow: false, by: "unexpected review" });
+        }
+    });
+
+    await say(app, lead, messageFor(to, commandFor("limited.txt"), "codemode-only")).finally(stop);
+    assert.match((await modelTexts(app, lead)).at(-2)!, /script limit/);
+    assert.deepEqual(await modelTexts(app, worker), before);
 });
 
 for (const change of ["sibling", "worker-reset", "move-before-run"]) {

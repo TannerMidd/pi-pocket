@@ -1,5 +1,4 @@
 // The workspace of Design: `index.js` loads this file when the panel first opens, not at the app's start.
-import { openSheet, store as app } from "/store.js";
 import { createData, designsOf } from "./data.js";
 import { clampSize } from "./devices.js";
 import { variationMessage } from "./messages.js";
@@ -15,7 +14,8 @@ export function createApp(pocket, store, shell) {
     const data = createData(pocket, store);
     const systemData = createSystemData(pocket, store, data);
     const parts = createParts(pocket);
-    const canEdit = () => app.state.me?.role !== undefined && app.state.me.role !== "viewer";
+    const artifacts = pocket.use("core:artifacts");
+    const canEdit = () => pocket.use("core:sessions").get().canSteer;
     /** The mode goes off, so an editor's comments or edits dock goes too, or its tab stays lit. */
     const modeless = () =>
         canEdit() && ["comments", "edits"].includes(store.get().dock) ? { dock: null } : {};
@@ -27,8 +27,8 @@ export function createApp(pocket, store, shell) {
         data,
         systemData,
         parts,
-        app,
-        /** The page's frame, for the parts that talk to it (the slide strip): `{ send, goto, supported }`, or null. */
+        artifacts,
+        /** Controls for the current frame, for the slide strip. Null until its page is ready. */
         frame: { current: null },
         canEdit,
         darkTheme: () => store.get().appDark,
@@ -40,7 +40,7 @@ export function createApp(pocket, store, shell) {
             return width < 560 ? "narrow" : width < 900 ? "medium" : "wide";
         },
         beside: () => matchMedia("(min-width: 1100px)").matches,
-        designs: () => designsOf(app.state.view, store.get().listed),
+        designs: () => designsOf(artifacts.get(store.get().conversation), store.get().listed),
         current: () => env.designs().find((each) => each.id === store.get().artifact) ?? null,
         /** The design a person means by a name: its id, else the start of an id, else words of its title. */
         find(designs, query) {
@@ -199,7 +199,7 @@ export function createApp(pocket, store, shell) {
             env.open(each.id);
         },
         share(id, version) {
-            openSheet({ type: "artifact-share", id, version, back: "design" });
+            artifacts.share(store.get().conversation, id, version);
         },
     };
 
@@ -230,32 +230,35 @@ export function createApp(pocket, store, shell) {
         },
     });
 
-    const { Workspace } = createWorkspace(env);
+    const { Workspace, previewDevice } = createWorkspace(env);
 
     let signature = "";
-    let seen = null;
     let later = 0;
-    const stopApp = app.subscribe((state) => {
-        const list = state.view.artifacts;
+    const stopApp = artifacts.subscribe(() => {
+        const { conversation } = store.get();
+        const list = artifacts.get(conversation);
 
-        // The app tells this on every change while Pi writes: most leave the list as it was.
-        if (!list || list === seen || state.conversationId !== store.get().conversation) {
+        if (!list) {
             return;
         }
-
-        seen = list;
 
         const next = list.map((each) => `${each.id}@${each.versions.at(-1)?.version}`).join();
 
         if (next !== signature) {
             signature = next;
             clearTimeout(later);
-            later = setTimeout(() => void data.list(), 150);
+            later = setTimeout(() => {
+                if (store.get().conversation === conversation) {
+                    void data.list();
+                }
+            }, 150);
         }
     });
 
     return {
         Workspace,
+        previewDevice,
+        setDevice: env.setDevice,
         data,
         systemData,
         stop() {

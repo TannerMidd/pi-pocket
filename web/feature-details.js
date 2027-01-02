@@ -103,6 +103,14 @@ export const featureDetails = new Map([
         },
     ],
     [
+        "customization.ts",
+        {
+            does: "You ask Pi to change Pi Pocket itself, and the change shows in the tab you asked from. Undo takes it back.",
+            helps: "Useful when you want another layout or look, such as your sessions on the right.",
+            note: "New code stays off until you tap Turn on. It then runs with your rights, and later edits of it go live.",
+        },
+    ],
+    [
         "surfaces.ts",
         {
             does: "Pi can show a card with buttons, check boxes, or a form in the conversation. What you tap or type goes back to Pi.",
@@ -116,6 +124,14 @@ export const featureDetails = new Map([
             does: "Adds PiP, an assistant you can open over any screen. It can check on your sessions, start and message them, and tell you when they finish.",
             helps: "Useful when you have many sessions and want to ask one place, such as “What needs me?”",
             note: "Only the owner has PiP, and it uses its own tokens. It can start sessions and send them work, but it cannot approve a risky action.",
+        },
+    ],
+    [
+        "agent-board-starter.ts",
+        {
+            does: "You and Pi can post messages, reply and track feedback across sessions. Open Agent Board in Tools.",
+            helps: "Useful when several sessions need to compare notes without interrupting one another.",
+            note: "The board is private to the owner and unavailable to Pi in shared sessions. If you share a session later, earlier tool results stay in its history.",
         },
     ],
 
@@ -158,6 +174,22 @@ export const featureDetails = new Map([
             does: "In a long session, older messages are shortened to a summary. This lets Pi look up the original words when it needs them.",
             helps: "Useful in sessions that last for days, such as when Pi needs the exact error from the start.",
             note: "What Pi looks up is sent to the session's current model and uses tokens. That can include messages first written with another provider's model, unless you turn that off.",
+        },
+    ],
+    [
+        "pocket-navigation.ts",
+        {
+            does: "Shows the navigation rail, the bottom bar on a phone, and the menus they open.",
+            helps: "Useful for switching sessions, checking what needs you, and pinning shortcuts.",
+            note: "Without it, basic controls still lead to sessions, Appearance and Extensions.",
+        },
+    ],
+    [
+        "pocket-files.ts",
+        {
+            does: "Shows the session's folder as a tree beside a file viewer, and Changes, a review of its uncommitted changes.",
+            helps: "Useful for looking at what Pi wrote without leaving the conversation.",
+            note: "Without it, tapping a file's path opens nothing. Viewers can follow a session, but not read its files here.",
         },
     ],
     [
@@ -204,11 +236,99 @@ export const featureDetails = new Map([
 
     // Creation & display
     [
+        "pocket-sessions.ts",
+        {
+            does: "Shows your sessions in groups, with search, tabs, and what needs you first.",
+            helps: "Useful for finding a session, and answering a call without opening it.",
+            note: "Without it, the app shows a plain list with search and New session.",
+        },
+    ],
+    [
+        "pocket-home.ts",
+        {
+            does: "Shows your latest sessions, what needs you, and the ways to begin when no session is open.",
+            helps: "Useful for going back to work with one key.",
+            note: "Without it, the app shows the session list and New session alone.",
+        },
+    ],
+    [
+        "pocket-running.ts",
+        {
+            does: "Shows what runs now on a board, your subagents, the work bar over the message box, and linked sessions.",
+            helps: "Useful for following work in more than one session.",
+            note: "Without it, plain lists still show the work, and you can open, answer and stop it.",
+        },
+    ],
+    [
+        "pocket-peeks.ts",
+        {
+            does: "Shows other sessions as live tiles beside the open one, or as a strip on a phone.",
+            helps: "Useful for watching and answering other sessions without leaving this one.",
+            note: "Without it, the tiles are a plain list that you can open and answer from.",
+        },
+    ],
+    [
+        "pocket-workspace.ts",
+        {
+            does: "Arranges the session list, conversation, and panels as windows on a large screen and pages on a phone.",
+            helps: "Useful for keeping the conversation in view while you work in a panel.",
+            note: "Without it, a simple layout still gives you the list, the conversation and the menus.",
+        },
+    ],
+    [
+        "pocket-topbar.ts",
+        {
+            does: "Shows the session's title, status, folder and buttons above the conversation. Buttons that do not fit move to the menu.",
+            helps: "Useful for checking which session you are in or opening its tools.",
+            note: "Without it, the title and menu still work.",
+        },
+    ],
+    [
+        "pocket-transcript.ts",
+        {
+            does: "Shows the conversation: people's messages, Pi's answers and steps, and earlier history.",
+            helps: "Useful for reading a session, reacting to an answer, or replacing how messages look.",
+            note: "Without it, you can still read the words, answer approvals, and open each message's own menu.",
+        },
+    ],
+    [
         "artifacts.ts",
         {
             does: "Pi can make web pages, documents, and images that open inside the app. Each change is kept as a new version.",
             helps: "Useful for results you want to look at, such as a chart, a report, or a small game.",
             note: "An artifact stays private to its session until someone shares it. Anyone with a share link can open it.",
+        },
+    ],
+    [
+        "pocket-composer.ts",
+        {
+            does: "Fits the message box, suggestions and buttons to the space above your keyboard.",
+            helps: "Useful on a phone, where buttons that do not fit move to More actions.",
+            note: "Without it, a simpler box still lets you write, attach files, send and stop.",
+        },
+    ],
+    [
+        "pocket-artifact-views.ts",
+        {
+            does: "Shows the artifacts from one session or all of them, and the controls for each version.",
+            helps: "Use it to find an earlier version of a page or open it in its own tab.",
+            note: "Without it, a plain list still opens your artifacts. A page that runs stays open.",
+        },
+    ],
+    [
+        "pocket-widget-views.ts",
+        {
+            does: "Shows saved widgets, their previews, and the controls to place them on the screen.",
+            helps: "Use it to find a widget, mark a favorite or move an open widget.",
+            note: "Without it, a plain library still opens widgets. The ones on screen keep running.",
+        },
+    ],
+    [
+        "pocket-progress.ts",
+        {
+            does: "Shows plan mode and its plans, the Done when check, and the summaries that stand for earlier messages.",
+            helps: "Useful for seeing what waits for you, or replacing how a plan or a summary looks.",
+            note: "Without it, plainer bars and sheets show the same words, and you can still approve a plan.",
         },
     ],
     [
@@ -229,11 +349,36 @@ export const featureDetails = new Map([
         },
     ],
     [
+        "pocket-automations.ts",
+        {
+            does: "Shows background logs, scheduled messages, webhooks and watches.",
+            helps: "Useful for following a command or changing when a message goes out.",
+            note: "This changes the display only. Background commands, Scheduled messages and Triggers have their own switches.",
+        },
+    ],
+    [
         "diagrams.ts",
         {
             does: "Draws diagrams and math formulas in the conversation. Without it, you see the text they are written in.",
             helps: "Useful when Pi explains something, such as a flow chart of how a sign-in works.",
             note: "Drawing happens in the browser. Guests invited to a single session see the text instead.",
+        },
+    ],
+    [
+        "pocket-diff-fences.ts",
+        {
+            does: "Draws diff and patch code blocks in replies with the diff viewer and a Code tab. Without it, they show as plain code blocks.",
+            helps: "Useful when Pi proposes or explains changes in a diff without editing a file yet.",
+            note: "Drawing happens in the browser. Independent drop-ins for diff or patch fences take precedence over it.",
+        },
+    ],
+
+    [
+        "pocket-session-menu.ts",
+        {
+            does: "Decides what the menu of a session offers you: which actions, in what order, and what follows one. Without it, you get the app's own menu, which is the same until you change this.",
+            helps: "Useful when you want something else to happen next, such as Archive that goes on to the next session waiting for you.",
+            note: "It is yours alone: other people always get the app's own menu. The app still checks each press.",
         },
     ],
 

@@ -1,0 +1,25 @@
+{
+    "name": "@terrace/chart",
+    "version": "1.0.0",
+    "type": "module",
+    "files": [
+        "fruit-chart.ts",
+        "fruit-chart.js"
+    ],
+    "devDependencies": {
+        "@orchard/table": "1.0.0"
+    },
+    "piPocket": {
+        "module": "fruit-chart",
+        "api": 2,
+        "requires": {
+            "@orchard/table": {
+                "version": "^1.0.0",
+                "contract": {
+                    "capability": "fruit-table",
+                    "version": "^1.0.0"
+                }
+            }
+        }
+    }
+}

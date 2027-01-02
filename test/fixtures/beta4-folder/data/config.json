@@ -1,0 +1,75 @@
+{
+	"version": 1,
+	"ownerToken": "fixture-owner-token-not-a-secret",
+	"enabledExtensions": [
+		"agent-teams.ts",
+		"book-club.ts",
+		"data-lab.ts",
+		"pocket-relay.ts",
+		"relay-triage.ts",
+		"run-outcomes.ts",
+		"sql-engine-stand-in.ts",
+		"wickshade-studio-shell.ts",
+		"wickshade-studio.ts"
+	],
+	"users": [
+		{
+			"id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+			"name": "Owner",
+			"role": "owner",
+			"tokenHash": "bcbe8408eb6009d8c6632e6bc879ba8f4d6bd908cb2c5b86ceceead39d8fdf59",
+			"createdAt": 1798820932984
+		},
+		{
+			"id": "0f50b816-df9f-46fc-85f5-c7b9e8e710bb",
+			"name": "Sam",
+			"role": "guest",
+			"tokenHash": "bf93c06f307e9f5e8681d00dd095b17386b77dede59962cf07e59f440955d530",
+			"createdAt": 1798820934688,
+			"tilingOff": true
+		},
+		{
+			"id": "7c23de68-d545-4bd1-9f32-03ab958063c9",
+			"name": "Ana",
+			"role": "viewer",
+			"tokenHash": "5c3021587cef746f0376636b502265306238d0ee59329f3e739e1fae2d6d0e31",
+			"createdAt": 1798820934689,
+			"tilingOff": true
+		},
+		{
+			"id": "4cffeca8-426d-4ffc-af55-c9aee598448f",
+			"name": "Gus",
+			"role": "guest",
+			"tokenHash": "7da89ee81035b3f1adb5a911ae147849d3743f5c4c0a340e19d6ae9743dc74fc",
+			"createdAt": 1798820934692,
+			"tilingOff": true
+		}
+	],
+	"extensionActivations": {
+		"sql-engine-stand-in.ts": {
+			"transformation": "sql-engine-stand-in#3e6d8c1f7a02",
+			"entry": "16777234:160081004:1798820934683653585"
+		},
+		"wickshade-studio.ts": {
+			"transformation": "wickshade-studio#5b4f1d2e9a10",
+			"entry": "16777234:160080953:1798810551563692701"
+		},
+		"wickshade-studio-shell.ts": {
+			"transformation": "wickshade-studio#5b4f1d2e9a10",
+			"entry": "16777234:160080982:1798799415099662271"
+		},
+		"data-lab.ts": {
+			"transformation": "data-lab#0c7e3a9b4d21",
+			"entry": "16777234:160080986:1798817251591161248"
+		},
+		"book-club.ts": {
+			"transformation": "book-club#7a1f0e5c2b38",
+			"entry": "16777234:160081005:1798820536454950404"
+		}
+	},
+	"lastModel": {
+		"provider": "faux",
+		"modelId": "faux-1",
+		"thinkingLevel": "off"
+	}
+}

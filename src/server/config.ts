@@ -2,10 +2,12 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { APP_ROOT } from "./api/app-root.ts";
+import type { SavedLayouts } from "./layout-profiles.ts";
+import { shippedPlugins } from "./plugin-metadata.ts";
 
 /** The repository root: `web/` and `src/` live here, and `node_modules/` too, except in an npx or local install. */
-export const APP_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+export { APP_ROOT };
 
 /**
  * The node_modules folder with the package `name`, as Node looks for it from `from`: Pi Pocket's own, or one above
@@ -37,6 +39,51 @@ export function dataDir(): string {
 /** owner: everything. guest: steers Pi (which can run commands here). viewer: reads, chats, and reacts, never steers. */
 export type Role = "owner" | "guest" | "viewer";
 
+/** Whom a module reaches, and the names it has. An edit of it gets no more without the owner's yes (`module-edits.ts`). */
+export interface ModuleReach {
+    /** By method and path: `GET tags`. */
+    routes: Record<string, "owner" | "steer" | "view">;
+    client?: "owner" | "steer" | "view";
+    transcript?: true;
+    editor?: true;
+    screens?: true;
+    /** It draws public pages. */
+    page: boolean;
+    pip: boolean;
+    /** Those that guests can run too: `conversation /name`. */
+    commands: string[];
+    extensions: string[];
+    tools: string[];
+    /** Edits of what the server runs, not only of the browser's part. */
+    server: boolean;
+    /** Its agent entry (`web.agentFacet`): the services it uses, and whether it runs in subagents too. */
+    facet?: { services: string[]; subagents?: true };
+    /** Its store's quota in MiB (`web.store`, the manifest's `data.quotaMiB`). */
+    quotaMiB?: number;
+    /** The service that it provides (`web.provide`): its capability, else the module's name. */
+    provides?: string;
+}
+
+/** The owner's edit of one of the app's own modules (`module-edits.ts`): having one is their yes to it. */
+export interface ModuleEditChoice {
+    /** The digest of what runs; absent while the installed version does. */
+    revision?: string;
+    /** The edited versions before it, oldest first. */
+    undo: string[];
+    /** Saved source of the last edit that had to be reapplied. Not a runnable Undo target. */
+    previousHeld?: string;
+    reach: ModuleReach;
+    /** Who allowed it, and when it was chosen. */
+    by: string;
+    at: number;
+    /** No tab of the owner has loaded its browser part yet. */
+    trial?: true;
+    /** Why the installed version runs all the same. */
+    held?: string;
+}
+
+type ModuleSettings = Record<string, Record<string, string | number | boolean>>;
+
 export interface User {
     id: string;
     name: string;
@@ -63,6 +110,10 @@ export interface User {
      * absent in people made before 0.37.0 had this, so an update moves nothing for them.
      */
     tilingOff?: boolean;
+    /** Personal display choices for extension clients. Not in hello or the owner's extensionSettings. */
+    extensionPreferences?: ModuleSettings;
+    /** Personal appearance snapshots. Never part of the people list or a module's settings. */
+    savedLayouts?: SavedLayouts;
 }
 
 /** Who is signed in, as `hello` says it to a tab, and as the app page carries it (`serveApp`). */
@@ -112,11 +163,7 @@ export const DEFAULT_WORKTREE_CLEANUP_DELAY_HOURS = 2;
 /** 0 is at once. The app offers 0, 2, 24, and 168; the others are choices of 0.36.0 that a config may still have. */
 export const WORKTREE_CLEANUP_DELAY_CHOICES = [0, 1, 2, 4, 12, 24, 168] as const;
 
-/** When a finished worker's worktree goes, after a verb: "goes at once", "goes after 1 day". */
-export const afterLabel = (hours: number) =>
-    hours === 0
-        ? "at once"
-        : `after ${hours === 168 ? "1 week" : hours === 24 ? "1 day" : hours === 1 ? "1 hour" : `${String(hours)} hours`}`;
+export { afterLabel } from "./api/agents.ts";
 
 export function isValidWorktreeAutoCleanupDays(value: unknown): value is number {
     return (
@@ -137,6 +184,9 @@ export function isValidWorktreeCleanupDelayHours(
     );
 }
 
+/** The exact entry turned on for a transformation, not a history of who used it. */
+export type ExtensionActivation = { transformation: string; entry: string };
+
 interface PocketConfig {
     version: 1;
     /** Printed in the login URL at every start. Keep this file private. */
@@ -153,6 +203,36 @@ interface PocketConfig {
     disabledExtensions?: string[];
     /** Extension modules enabled at profile creation or by the owner; overrides the loader's defaults. */
     enabledExtensions?: string[];
+    extensionActivations?: Record<string, ExtensionActivation>;
+    /**
+     * The owner's choice of "Let Pi update this app" (design §2.4 rule 7, owner's decision 1), by the app's key. Absent:
+     * the default, on for a local app and off for one from npm, the gallery or a build (`customizations.ts`). It never
+     * covers a new member, new third-party bytes or a wider power. An older Pi Pocket ignores it.
+     */
+    piUpdates?: Record<string, boolean>;
+    /**
+     * The digest of each app member's files that the owner approved last (`dropInDigest`), by file: a direct save or
+     * a start that finds other files holds the member for a card (design §2.4 rule 7). An older Pi Pocket ignores it.
+     */
+    approvedDigests?: Record<string, string>;
+    /**
+     * The powers that the manifest of the files in `approvedDigests` asks for (`manifestPowers`), by file: a direct save
+     * or a start that asks for more waits for a card, also with "Let Pi update this app" on. An older Pi Pocket ignores
+     * it.
+     */
+    approvedPowers?: Record<string, string[]>;
+    /**
+     * What the version that the owner approved last reaches (`ModuleReach`), by drop-in file: a version that loads with
+     * no card and reaches further is not published (design §2.4 rule 7). An older Pi Pocket ignores it.
+     */
+    approvedReach?: Record<string, ModuleReach>;
+    /**
+     * The files that the load of the approved version imported, by drop-in file: each by the
+     * key of its real path, with the real path and the digest. A change to one of them is a change of the module.
+     */
+    approvedTraces?: Record<string, Record<string, { real: string; digest: string }>>;
+    /** The owner's edits of the app's own modules, by file. An older Pi Pocket ignores it, and runs the installed ones. */
+    moduleEdits?: Record<string, ModuleEditChoice>;
     /**
      * True in profiles made since 0.37.0: a module with no saved choice is off, also a built-in one that a later version
      * adds. Absent in older profiles, where the loader's defaults apply.
@@ -182,7 +262,7 @@ interface PocketConfig {
      * The owner's values for the settings extension modules declare (`web.settings`), by module and setting name. A
      * setting with no value here has its default. Since 0.22.0; an older Pi Pocket ignores it.
      */
-    extensionSettings?: Record<string, Record<string, string | number | boolean>>;
+    extensionSettings?: ModuleSettings;
     /**
      * Opt-in automatic cleanup of idle, clean, Pocket-owned archived session worktrees (`session-cleanup.ts`).
      * Disabled by default; an older Pi Pocket ignores it.
@@ -332,8 +412,22 @@ export class ConfigStore {
     }
 
     /** Keep a module's values, all of them at once; none drops its entry. */
-    setExtensionSettings(module: string, values: Record<string, string | number | boolean>): void {
-        const all = { ...(this.#config.extensionSettings ?? {}) };
+    setExtensionSettings(module: string, values: ModuleSettings[string]): void {
+        this.#saveModuleValues(this.#config, "extensionSettings", module, values);
+    }
+
+    setExtensionPreferences(user: User, module: string, values: ModuleSettings[string]): void {
+        this.#saveModuleValues(user, "extensionPreferences", module, values);
+    }
+
+    #saveModuleValues(
+        target: { extensionSettings?: ModuleSettings; extensionPreferences?: ModuleSettings },
+        key: "extensionSettings" | "extensionPreferences",
+        module: string,
+        values: ModuleSettings[string],
+    ): void {
+        const before = target[key];
+        const all = { ...before };
 
         if (Object.keys(values).length === 0) {
             delete all[module];
@@ -342,12 +436,18 @@ export class ConfigStore {
         }
 
         if (Object.keys(all).length === 0) {
-            delete this.#config.extensionSettings;
+            delete target[key];
         } else {
-            this.#config.extensionSettings = all;
+            target[key] = all;
         }
 
-        this.save();
+        try {
+            this.save();
+        } catch (error) {
+            target[key] = before;
+
+            throw error;
+        }
     }
 
     /** The owner's choice of when PiP compacts itself (`pip-compact.ts`); undefined: its default. */
@@ -615,7 +715,7 @@ export class ConfigStore {
 
     /**
      * Whether a module is on or off by the owner's choice. Without a choice: off in a clean-slate profile, and undefined
-     * in an older one, so the module's default applies.
+     * in an older one, or for one of the app's own that starts on in every profile (`plugin.json`), so its default applies.
      */
     extensionChoice(file: string): boolean | undefined {
         if (this.#config.disabledExtensions?.includes(file)) {
@@ -626,13 +726,155 @@ export class ConfigStore {
             return true;
         }
 
-        return this.#config.cleanSlate === true ? false : undefined;
+        return this.#config.cleanSlate === true && !shippedPlugins.startsOn(file, true)
+            ? false
+            : undefined;
     }
 
-    setExtensionEnabled(file: string, enabled: boolean): void {
+    get moduleEdits(): Readonly<Record<string, ModuleEditChoice>> {
+        return this.#config.moduleEdits ?? {};
+    }
+
+    setModuleEdit(file: string, choice: ModuleEditChoice | undefined): void {
+        const before = { ...this.#config };
+        const { [file]: _, ...others } = this.moduleEdits;
+        const edits = choice === undefined ? others : { ...others, [file]: choice };
+
+        if (Object.keys(edits).length === 0) {
+            delete this.#config.moduleEdits;
+        } else {
+            this.#config.moduleEdits = edits;
+        }
+
+        this.#saveOrRestore(before);
+    }
+
+    get extensionActivations(): Readonly<Record<string, ExtensionActivation>> {
+        return this.#config.extensionActivations ?? {};
+    }
+
+    /** The owner's own choice of "Let Pi update this app" for the app with this key, or undefined: the default. */
+    piUpdates(key: string): boolean | undefined {
+        return this.#config.piUpdates?.[key];
+    }
+
+    /** The digest of the files of an app member that the owner approved last, if any. */
+    approvedDigest(file: string): string | undefined {
+        return this.#config.approvedDigests?.[file];
+    }
+
+    /** All that is kept of a drop-in's approval (digest, powers, reach), to put it back as it was (`restoreApproval`). */
+    approvalOf(file: string): {
+        digest: string | undefined;
+        powers: string[] | undefined;
+        reach: ModuleReach | undefined;
+        trace: Record<string, { real: string; digest: string }> | undefined;
+    } {
+        return {
+            digest: this.#config.approvedDigests?.[file],
+            powers: this.#config.approvedPowers?.[file],
+            reach: this.#config.approvedReach?.[file],
+            trace: this.#config.approvedTraces?.[file],
+        };
+    }
+
+    /** The files that the load of the approved version imported (`approvedTraces`), if known. */
+    approvedTrace(
+        file: string,
+    ): Readonly<Record<string, { real: string; digest: string }>> | undefined {
+        return this.#config.approvedTraces?.[file];
+    }
+
+    /** Put a drop-in's approval back as `approvalOf` read it: a value that was not there goes. */
+    restoreApproval(file: string, approval: ReturnType<ConfigStore["approvalOf"]>): void {
+        const before = { ...this.#config };
+
+        const put = <T>(all: Record<string, T> | undefined, value: T | undefined) => {
+            const { [file]: _, ...others } = all ?? {};
+
+            return value === undefined ? others : { ...others, [file]: value };
+        };
+
+        this.#config.approvedDigests = put(this.#config.approvedDigests, approval.digest);
+        this.#config.approvedPowers = put(this.#config.approvedPowers, approval.powers);
+        this.#config.approvedReach = put(this.#config.approvedReach, approval.reach);
+        this.#config.approvedTraces = put(this.#config.approvedTraces, approval.trace);
+        this.#saveOrRestore(before);
+    }
+
+    /**
+     * A version went live: its digest, its powers and (when known) its reach are the approved baseline now, in 1 write.
+     */
+    setApproval(
+        file: string,
+        digest: string,
+        powers: string[] | undefined,
+        reach: ModuleReach | undefined,
+        trace?: Record<string, { real: string; digest: string }>,
+    ): void {
+        const before = { ...this.#config };
+        const { [file]: _, ...others } = this.#config.approvedPowers ?? {};
+
+        this.#config.approvedDigests = { ...this.#config.approvedDigests, [file]: digest };
+        this.#config.approvedPowers = powers === undefined ? others : { ...others, [file]: powers };
+
+        if (reach !== undefined) {
+            this.#config.approvedReach = { ...this.#config.approvedReach, [file]: reach };
+        }
+
+        if (trace !== undefined) {
+            this.#config.approvedTraces = { ...this.#config.approvedTraces, [file]: trace };
+        }
+
+        this.#saveOrRestore(before);
+    }
+
+    /** What the version of a drop-in that the owner approved last reaches, if known. */
+    approvedReach(file: string): ModuleReach | undefined {
+        return this.#config.approvedReach?.[file];
+    }
+
+    setApprovedReach(file: string, reach: ModuleReach): void {
+        if (JSON.stringify(this.#config.approvedReach?.[file]) === JSON.stringify(reach)) {
+            return;
+        }
+
+        const before = { ...this.#config };
+
+        this.#config.approvedReach = { ...this.#config.approvedReach, [file]: reach };
+        this.#saveOrRestore(before);
+    }
+
+    /** The powers of those files' manifest, if known: none when they could not be read. */
+    approvedPowers(file: string): readonly string[] | undefined {
+        const powers = this.#config.approvedPowers?.[file];
+
+        return Array.isArray(powers) ? powers : undefined;
+    }
+
+    setPiUpdates(key: string, on: boolean): void {
+        const before = { ...this.#config };
+
+        this.#config.piUpdates = { ...this.#config.piUpdates, [key]: on };
+        this.#saveOrRestore(before);
+    }
+
+    setExtensionEnabled(file: string, enabled: boolean, activation?: ExtensionActivation): void {
         const before = { ...this.#config };
         const disabled = new Set(this.#config.disabledExtensions ?? []);
         const turnedOn = new Set(this.#config.enabledExtensions ?? []);
+        // Save the receipt in the same write as the switch. A later manual turn-on never inherits it.
+        const { [file]: _, ...others } = this.#config.extensionActivations ?? {};
+
+        if (enabled && activation) {
+            others[file] = activation;
+        }
+
+        if (Object.keys(others).length) {
+            this.#config.extensionActivations = others;
+        } else {
+            delete this.#config.extensionActivations;
+        }
 
         if (enabled) {
             disabled.delete(file);

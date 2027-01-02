@@ -1,0 +1,8 @@
+{
+    "manifest": {
+        "name": "clock",
+        "api": 2,
+        "server": "clock.ts"
+    },
+    "origin": "derived"
+}

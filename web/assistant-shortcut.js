@@ -1,6 +1,7 @@
 // Assistant mode's hold-to-talk shortcut: the platform's default or the person's own (`prefs().assistantShortcut`),
 // matched on `event.code` so keyboard layouts do not matter, shown as key names, and recorded in App settings.
 // Leaf module: no Preact or view dependency.
+import { actionWith, keyAt } from "./keys.js";
 import { prefs } from "./theme.js";
 
 const nav = () => globalThis.navigator;
@@ -195,8 +196,6 @@ const MOD_LETTERS = {
     KeyT: "opens a new tab",
     KeyN: "opens a new window",
     KeyK: "opens the launcher",
-    KeyB: "folds the sidebar",
-    KeyF: "finds in this session",
     KeyL: "goes to the address bar",
     KeyR: "reloads the page",
     KeyQ: "quits the browser",
@@ -206,19 +205,6 @@ const MOD_LETTERS = {
     KeyA: "selects all",
     KeyZ: "undoes",
     KeyY: "redoes",
-};
-
-/** Alt (Option) with a key: the app's own shortcuts (`app.js`), on every platform. */
-const APP_ALT_KEYS = {
-    KeyA: "opens PiP",
-    KeyV: "starts dictation",
-    KeyN: "starts a new session",
-    KeyB: "opens the browser panel",
-    KeyE: "opens the Files tile",
-    KeyP: "shows peek tiles",
-    KeyT: "shows thinking",
-    ArrowUp: "goes to the previous session",
-    ArrowDown: "goes to the next session",
 };
 
 /** Alt with a key, on Windows and Linux: the browser's. */
@@ -297,12 +283,23 @@ export function refusal(combo, apple = onApple(), windows = onWindows()) {
         return `${label} closes the tab.`;
     }
 
+    // The app's own actions and extensions', with the keys they have now (Shift is no other key to most of them).
+    const action =
+        actionWith(keyAt(combo)) ??
+        (combo.alt && !combo.ctrl && !combo.meta
+            ? actionWith(keyAt({ ...combo, shift: false }))
+            : null);
+
+    if (action) {
+        return `${label} is for “${action}”.`;
+    }
+
     if (combo.alt && !combo.ctrl && !combo.meta) {
         if (DIGIT.test(code) && code !== "Digit0") {
             return `${label} jumps to a session.`;
         }
 
-        const does = APP_ALT_KEYS[code] ?? (apple ? OPTION_KEYS[code] : BROWSER_ALT_KEYS[code]);
+        const does = apple ? OPTION_KEYS[code] : BROWSER_ALT_KEYS[code];
 
         if (does) {
             return `${label} ${does}.`;

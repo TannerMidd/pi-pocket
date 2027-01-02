@@ -12,6 +12,7 @@ import {
     WorktreeSpaceLedger,
     type WorktreeStorageFsOps,
 } from "./worktree-storage.ts";
+import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cpus, homedir, loadavg } from "node:os";
@@ -21,18 +22,17 @@ import {
     getAgentDir,
     ModelRuntime,
     resolveModelScopeWithDiagnostics,
-    type ProviderConfig,
     SettingsManager,
     type Skill,
 } from "@earendil-works/pi-coding-agent";
 import {
     AgentDoc,
     type AgentState,
+    type AnyTask,
     type CommitPublication,
     type Conversation,
     type ConversationId,
     type Cursor,
-    createRegistry,
     defineExtension,
     type DocumentCommitChange,
     type EntryId,
@@ -72,9 +72,17 @@ import { ExtensionCompaction } from "./extension-compaction.ts";
 import { ExtensionSessions } from "./extension-sessions.ts";
 import { isolatedToolBlock } from "./isolated-workspace.ts";
 import { workerCardPolicy } from "./team-tool-policy.ts";
+import { scopedGuard } from "./app/guard-api.ts";
 import { LinkedSessions } from "./linked-sessions.ts";
 import { removeAvatar, saveAvatar } from "./avatars.ts";
-import { APP_ROOT, ConfigStore, helloUser, modulesWith, type User } from "./config.ts";
+import {
+    APP_ROOT,
+    ConfigStore,
+    type ExtensionActivation,
+    helloUser,
+    modulesWith,
+    type User,
+} from "./config.ts";
 import {
     ArtifactsDoc,
     AuthorsDoc,
@@ -105,6 +113,10 @@ import {
     type WorktreeReleaseRecord,
 } from "./docs.ts";
 import { AgentProcesses, inAgentProcess } from "./agent-process.ts";
+import type { GroupStore } from "./group-activation.ts";
+import { createGroupRegistry } from "./group-registry.ts";
+import { useRecordsV2 } from "./record-fields.ts";
+import * as stagedGroups from "./staged-groups.ts";
 import { describe, HttpError } from "./errors.ts";
 import { FolderWaits } from "./folder-waits.ts";
 import { folders, within } from "./folders.ts";
@@ -115,6 +127,9 @@ import { FolderFavorites } from "./folder-favorites.ts";
 import { WidgetLayouts } from "./widget-layouts.ts";
 import { type LiveRow, type LiveWish, WidgetLive } from "./widget-live.ts";
 import { WidgetWatch } from "./widget-watch.ts";
+import { PaneWatch } from "./pane-watch.ts";
+import { RecordWatch } from "./record-watch.ts";
+import { SessionSharing, SharingDoc, type AppSharing } from "./sharing-docs.ts";
 import { WorkspaceNames } from "./workspace-names.ts";
 import { Gallery } from "./gallery.ts";
 import { Goals } from "./goals.ts";
@@ -132,9 +147,11 @@ import {
     type LocalClassifierStatus,
 } from "./local-classifier.ts";
 import { takeLock } from "./lock.ts";
+import { Customizations } from "./customizations.ts";
+import { ModuleEdits } from "./module-edits.ts";
 import { Memory } from "./memory.ts";
-import type { AgentTeams } from "./extensions/agent-teams.ts";
-import type { RunOutcomes } from "./extensions/run-outcomes.ts";
+import type { AgentTeams } from "./api/agents.ts";
+import { classifyRunOutcome } from "./app/agents-api.ts";
 import { modelList } from "./models.ts";
 import { readPending as readPendingUpdate } from "./update-state.ts";
 import { Updates } from "./updates.ts";
@@ -172,10 +189,12 @@ import { CacheKeeper } from "./cache-keeper.ts";
 import { measureModelStreams } from "./timing.ts";
 import { createModelRuntime } from "./pi-only-providers.ts";
 import { Providers } from "./providers.ts";
-import { CLAUDE_CODE, ClaudeCode, RESTING } from "./claude-code/provider.ts";
+import { ModelProviders } from "./app/model-providers-api.ts";
 import { CustomProviders } from "./custom-providers.ts";
 import { type EmbedderMessage, PushStore } from "./push.ts";
 import { writeDropInConfig } from "./dropin-config.ts";
+import { recordApplyChangesExecutor, recordHistory } from "./record-stores.ts";
+import { recordTool } from "./app/record-tool.ts";
 import {
     type ExtensionInfo,
     ExtensionLoader,
@@ -207,6 +226,7 @@ import { CommandEnvs, HiddenValues, wrapEnv } from "./hidden.ts";
 import { TurnNotes } from "./turn-notes.ts";
 import { withQuietLimit } from "./deadline.ts";
 import { AppEventBus } from "./app-events.ts";
+import { approvedChoice } from "./extension-approvals.ts";
 import { checkValues } from "./extension-points.ts";
 import { PublicLinks } from "./public-links.ts";
 import { Shell } from "./shell.ts";
@@ -227,12 +247,14 @@ import { createPocketHost } from "./app/host-factory.ts";
 import {
     allowSubagentModel,
     classifierModels,
+    extensionPreferences,
     extensions,
     extensionSettings,
     GUARD_FILE,
     guardStatus,
     localClassifierStatus,
     type OwnerSettingsAccess,
+    extensionTurnedOn,
     reloadExtension,
     removeLocalClassifier,
     setApprovalRule,
@@ -254,6 +276,14 @@ import {
     themeDefaultStillHere,
 } from "./app/owner-settings.ts";
 import { SkillsContext } from "./app/skills-context.ts";
+import { anyDepth, DEPTH_OFF, readDepthFlags, type DepthFlags } from "./depth-flags.ts";
+import { LoaderHooks } from "./loader-hooks.ts";
+import { createOwnedStores, type OwnedStores } from "./owned-store-web.ts";
+import { createAgentFacets, type AgentFacets } from "./agent-facet-web.ts";
+import { createDepBuilder, type DepBuilder } from "./dep-npm-bridge.ts";
+import { createKnots, type Knots } from "./knot-mesh.ts";
+import { createDataService, type DataService } from "./data-web.ts";
+import { knotIntentExecutor } from "./knot-intents.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -267,7 +297,6 @@ export type AccessInfo = {
 
 /** How long the server waits, when it stops, for extension modules' cleanups that wait. */
 const CLEANUP_LIMIT_MS = 3000;
-const BROWSER_EXTENSION = "pocket-browser";
 
 /**
  * The most conversations a tab gets live peeks for at once: the sessions on its screen, and the subagents working
@@ -309,6 +338,7 @@ type SessionAsk = {
     reason: string;
     requestedBy?: string;
     form?: true;
+    customization?: true;
     at: number;
     count: number;
 };
@@ -483,6 +513,8 @@ export interface OpenOptions {
     rotateOwnerToken?: boolean;
     /** Tests register scripted providers here. */
     configureModels?: (models: ModelRuntime) => void;
+    /** Tests can inject a journal fault during activation or startup recovery. */
+    groups?: GroupStore;
     /** Tests shorten the limit gate's waits (`limit-gate.ts`). */
     limits?: Partial<LimitTuning>;
     /** Tests inject a fetch for on-demand subscription usage refreshes (`usage.ts`). */
@@ -495,6 +527,8 @@ export interface OpenOptions {
     clockCheckMs?: number;
     /** The browser to run for the Browser panel and tool; null for none. Undefined finds one on this machine. */
     browser?: string | null;
+    /** A throwaway copy removes its profile as soon as the app closes. */
+    waitForBrowserHelpers?: boolean;
     /** The home folder, whose `.agents/skills/` every session has. Undefined is Pi's: `$HOME`. Tests use their own. */
     home?: string;
     /** Restart the server, as Menu → Restart server does (`main.ts`); undefined where nothing can (tests). */
@@ -513,6 +547,26 @@ const releasedMessage = ({ branch, saved = [], branchWork }: WorktreeReleaseReco
 
 /** How long the start waits for folders outside Pi Pocket's own. */
 const START_LOOK_MS = 3000;
+
+/** The depth services of one app (`depth-contracts.md`): each is there only while its flag is on. */
+export interface DepthServices {
+    readonly flags: DepthFlags;
+    readonly ownedStores?: OwnedStores;
+    readonly agentFacets?: AgentFacets;
+    readonly depBuilder?: DepBuilder;
+    readonly knots?: Knots;
+}
+
+/** Each service of a flag that is on. With every flag off, none: the app is 1.0.0-beta.3. */
+function openDepth(app: PocketApp, flags: DepthFlags, registry: Registry): DepthServices {
+    return Object.freeze({
+        flags,
+        ...(flags.ownedStores && { ownedStores: createOwnedStores(app) }),
+        ...(flags.agentFacets && { agentFacets: createAgentFacets(app, registry) }),
+        ...(flags.depBuilder && { depBuilder: createDepBuilder(app) }),
+        ...(flags.universalKnots && { knots: createKnots(app) }),
+    });
+}
 
 export class PocketApp {
     readonly config: ConfigStore;
@@ -535,6 +589,8 @@ export class PocketApp {
     readonly worktreeCompletionGraceMs: number | undefined;
     readonly supervised: boolean;
     readonly startedAt = Date.now();
+    /** Names this run of the server to the owner's tabs. It grants nothing, and goes into no address, log, or file. */
+    readonly boot = randomUUID();
     readonly #code = serverBuild();
 
     /**
@@ -550,6 +606,8 @@ export class PocketApp {
     models!: ModelRuntime;
     settings!: SettingsManager;
     loader!: ExtensionLoader;
+    /** The owner's edits of the app's own modules. */
+    moduleEdits!: ModuleEdits;
     /** Whether a change of the modules that send their extensions to PiP tunes each PiP now: once the harness opened. */
     #pipTuned = false;
     readonly commands = new Commands(this);
@@ -608,11 +666,16 @@ export class PocketApp {
     readonly inbox = new Inbox(this);
     /** Lessons Pi keeps across sessions, for a project or everywhere. */
     readonly memory = new Memory(this);
+    /** Changes to the app that the owner asked Pi for: the tap that turns a new drop-in on, and the tab they show in. */
+    readonly customizations = new Customizations(this);
+    readonly #groups: GroupStore;
     /** Each person's favorite working folders, shared by their devices. */
     readonly folderFavorites = new FolderFavorites(this);
     readonly workspaceNames = new WorkspaceNames(this);
     readonly widgetLayouts = new WidgetLayouts(this);
     readonly widgetWatch = new WidgetWatch(this);
+    readonly paneWatch = new PaneWatch(this, MAX_PEEKS);
+    readonly recordWatch = new RecordWatch(this);
     /** What a widget may read of a person's agents, when they allow it (`pi.live`, `widget-live.ts`). */
     readonly widgetLive = new WidgetLive(this);
     /** When each person last looked at each session, shared by their devices, in memory (`seen.ts`). */
@@ -647,6 +710,12 @@ export class PocketApp {
     readonly browsers: Browsers;
     /** What extension modules add to the app: their routes, browser modules, and events (`extension-web.ts`). */
     readonly webs: ExtensionWebs;
+    /** The depth services, set as the app opens (`depth-flags.ts`); all off by default. */
+    depth: DepthServices = { flags: DEPTH_OFF };
+    /** The beta 5 data engine (`data-web.ts`, `beta5-contracts.md`), set as the app opens. None until Track A1. */
+    data: DataService | undefined;
+    /** The depth tracks' hooks of the module loader (`loader-hooks.ts`). Empty while every depth flag is off. */
+    readonly loaderHooks = new LoaderHooks((line) => this.#log(line));
     /** Core's own secrets: hidden in every session, and kept from Pi by Lancet Guard (`secrets.ts`). */
     readonly secrets: CoreSecrets;
     #websTimer: NodeJS.Timeout | undefined;
@@ -656,8 +725,8 @@ export class PocketApp {
     #websAll = false;
     readonly #clients = new Set<Client>();
     readonly #rooms = new Map<ConversationId, Promise<Room>>();
-    /** The person's own Claude Code, whose plan's models Pi can use (`claude-code/provider.ts`). */
-    readonly claudeCode: ClaudeCode;
+    /** The model providers of extension modules, in Pi's runtime (`app/model-providers-api.ts`). */
+    readonly modelProviders: ModelProviders;
     /** The process of each agent at work (`agent-process.ts`). */
     readonly agentProcesses: AgentProcesses;
     readonly #workspaceProviders = new Map<
@@ -709,6 +778,7 @@ export class PocketApp {
     /** Linked-session parent id → direct child session ids, kept in sync with `#sessions` for O(team) family lookups. */
     readonly #linkedChildren = new Map<number, Set<number>>();
     #sessions: Record<string, SessionMeta> = {};
+    #sharing = new SessionSharing();
     /** Removed conversations and the only background folders their watches or sweeper may still use. */
     #removed = new Map<string, ManagedFolderProof | undefined>();
     /** The session each removed session was forked from: a live fork still reads its uploads through it. */
@@ -755,11 +825,6 @@ export class PocketApp {
         { models: readonly ReserveModel[]; providers: readonly unknown[]; at: number } | undefined;
     /** Short git HEAD commit of `APP_ROOT` captured at server boot, for live `restart needed` runtime facts. */
     readonly #bootHead: string | undefined;
-    /**
-     * Each provider's registrations by extension modules (`host.registerModelProvider`), newest last: the newest is in
-     * Pi's runtime, and removing it puts back the one before.
-     */
-    readonly #modelProviders = new Map<string, { token: symbol; config: ProviderConfig }[]>();
     readonly #appRoot: string;
     readonly #home: string;
     /** The clock durable work runs by. */
@@ -767,6 +832,7 @@ export class PocketApp {
 
     private constructor(options: OpenOptions) {
         this.#configureModels = options.configureModels;
+        this.#groups = options.groups ?? stagedGroups;
         this.#appRoot = options.appRoot ?? APP_ROOT;
         this.#bootHead = readGitHeadSync(this.#appRoot);
         this.#home = options.home ?? (process.env.HOME || homedir());
@@ -807,40 +873,14 @@ export class PocketApp {
         this.managedStorage = new ManagedStorage(options.dataDir);
         this.canonicalDataDir = this.managedStorage.canonicalDataDir;
         this.agentProcesses = new AgentProcesses(this.canonicalDataDir, (line) => this.#log(line));
-        this.claudeCode = new ClaudeCode({
-            dir: join(this.canonicalDataDir, "claude-code"),
-            placeOf: async (sessionId) => {
-                const conversation = await this.#conversationOfSession(sessionId);
-
-                if (conversation === undefined) {
-                    return undefined;
-                }
-
-                const cwd = this.cwdOf(conversation as ConversationId);
-
-                return {
-                    conversation,
-                    cwd: this.workspaceScheme(cwd) === undefined ? cwd : undefined,
-                };
+        this.modelProviders = new ModelProviders(this, {
+            log: (line) => this.#log(line),
+            closing: () => this.#closing !== undefined,
+            changed: () => {
+                this.#modelCache = undefined;
             },
-            working: (conversation) => this.isBusy(conversation as unknown as ConversationId),
-            // The setting of `extensions/claude-code.ts`.
-            resting: () => Number(this.config.extensionSettings(CLAUDE_CODE).resting ?? RESTING),
+            conversationOf: (sessionId) => this.#conversationOfSession(sessionId),
         });
-        this.events.on("run.ended", ({ conversationId, session, outcome }) => {
-            // A subagent that answered seldom gets more to do.
-            if (outcome === "aborted" || conversationId !== session) {
-                this.claudeCode.end((id) => id === conversationId);
-            }
-        });
-        this.events.on("session.archived", ({ conversationId, archived }) => {
-            if (archived) {
-                this.endClaudeCode(conversationId);
-            }
-        });
-        this.events.on("session.removed", ({ conversationId }) =>
-            this.endClaudeCode(conversationId),
-        );
         this.agentProcesses.onCommand = (...said) => this.workerPrograms.heard(...said);
         this.commandEnvs.add((run) => this.workerSpace.env(run));
         this.#lockFile = join(options.dataDir, "harness.lock");
@@ -920,6 +960,7 @@ export class PocketApp {
         this.browsers = new Browsers({
             dataDir: options.dataDir,
             ...(options.browser === undefined ? {} : { executable: options.browser }),
+            waitForHelpers: options.waitForBrowserHelpers === true,
             log: (line) => this.#log(line),
             load: async (id) =>
                 (await this.harness.snapshot(
@@ -969,7 +1010,38 @@ export class PocketApp {
             },
             log: (line) => this.#log(line),
         });
+        const eligibleRecordRecipient = (user: User, source?: ConversationId) =>
+            user.role !== "owner" &&
+            mayUse(user, "view") &&
+            (source === undefined || this.canSee(user, source));
+
         this.webs = new ExtensionWebs({
+            recordTool: (api, name, context) =>
+                recordTool(this, api, name, context, this.#restoredThrough),
+            recordRecipient: (id, source) => {
+                const user = this.config.userById(id);
+
+                return !!user && eligibleRecordRecipient(user, source);
+            },
+            recordViewer: (id) => this.config.userById(id)?.role === "viewer",
+            recordRecipients: (source) =>
+                this.config.users
+                    .filter((user) => eligibleRecordRecipient(user, source))
+                    .map(({ id, name }) => ({ id, name })),
+            recordChanged: (change) => {
+                if (change.sharing) {
+                    for (const client of this.#clients) {
+                        if (client.user.role === "owner" || change.users?.has(client.user.id)) {
+                            client.send("sharing", {});
+                        }
+                    }
+                }
+
+                if (change.collection) {
+                    this.recordWatch.recordChanged(change);
+                }
+            },
+            serviceChanged: (name) => this.recordWatch.serviceChanged(name),
             changed: (access) => this.#websChanged(access),
             deliver: (part, access, event, data, to) => {
                 for (const client of this.#clients) {
@@ -1012,94 +1084,6 @@ export class PocketApp {
         this.guard = new LancetGuard(this.dataDir);
         this.guard.protect = (tool, args, cwd) => this.secrets.blocked(tool, args, cwd);
         this.localClassifier = new LocalClassifier(this.dataDir);
-    }
-
-    /**
-     * A module's model provider goes into Pi's runtime in place of the one in force, and stays until its removal. Pi
-     * merges a registration into the one before, so the one before goes first: a new version starts from its own config
-     * alone. When Pi refuses the config, the one before comes back and the registration throws.
-     */
-    #registerModelProvider(provider: string, config: ProviderConfig): () => void {
-        const token = Symbol(provider);
-        const registrations = this.#modelProviders.get(provider) ?? [];
-        const previous = registrations.at(-1);
-
-        if (previous !== undefined) {
-            this.models.unregisterProvider(provider);
-        }
-
-        try {
-            this.models.registerProvider(provider, config);
-        } catch (error) {
-            if (previous !== undefined) {
-                this.models.registerProvider(provider, previous.config);
-            }
-
-            throw error;
-        }
-
-        // Only once Pi took it: a registration that failed has no removal, and must not stand in for the one before.
-        registrations.push({ token, config });
-        this.#modelProviders.set(provider, registrations);
-        this.#modelProviderChanged(provider);
-
-        return () => this.#removeModelProvider(provider, token);
-    }
-
-    /** A registration goes. When it was in force, the one before it (another module's, or an older version's) is back. */
-    #removeModelProvider(provider: string, token: symbol): void {
-        const registrations = this.#modelProviders.get(provider);
-        const index =
-            registrations?.findIndex((registration) => registration.token === token) ?? -1;
-
-        if (registrations === undefined || index < 0) {
-            return;
-        }
-
-        const inForce = index === registrations.length - 1;
-
-        registrations.splice(index, 1);
-
-        if (registrations.length === 0) {
-            this.#modelProviders.delete(provider);
-        }
-
-        if (!inForce) {
-            return;
-        }
-
-        this.models.unregisterProvider(provider);
-        const before = registrations.at(-1);
-
-        if (before !== undefined) {
-            try {
-                this.models.registerProvider(provider, before.config);
-            } catch (error) {
-                this.#log(`Model provider ${provider} could not be put back: ${describe(error)}`);
-            }
-        }
-
-        this.#modelProviderChanged(provider);
-    }
-
-    /** Pi refreshes a provider locally once it changes: tabs get the models it has then, and sessions their state. */
-    #modelProviderChanged(provider: string): void {
-        this.#modelCache = undefined;
-
-        if (this.#closing !== undefined) {
-            return;
-        }
-
-        void this.models
-            .refresh({ allowNetwork: false, providers: [provider] })
-            .catch((error: unknown) => {
-                this.#log(`Model provider ${provider} not refreshed: ${describe(error)}`);
-            })
-            .finally(() => {
-                if (this.#closing === undefined) {
-                    this.providers.modelsChanged();
-                }
-            });
     }
 
     /**
@@ -1244,9 +1228,6 @@ export class PocketApp {
         this.cacheKeeper.installPayloadObserver(this.models);
         installRequestShaping(this.models, this.#shapers, this.#log);
         this.providers.modelRefresh.watch(this.models);
-        this.models.registerNativeProvider(this.claudeCode.provider);
-        // Its models of the last time, for the work that goes on after a restart.
-        await this.models.refresh({ allowNetwork: false, providers: [CLAUDE_CODE] });
         this.#configureModels?.(this.models);
         measureModelStreams(this.models);
         // Outside the timing wrapper: each attempt is timed on its own, not the wait before it.
@@ -1258,12 +1239,9 @@ export class PocketApp {
         await this.models.getAvailable().catch(() => []);
         await this.syncUsageEligibility();
 
-        if (this.models.getModels(CLAUDE_CODE).length > 0) {
-            void this.providers.checkClaudeCode().catch(() => {});
-        }
-
-        const registry = createRegistry();
+        const registry = createGroupRegistry();
         const cards = workerCardPolicy(this);
+        const guard = scopedGuard(this);
 
         registry.install(await codingTools(this.#log));
         // Durable work of the app itself, whatever extension modules are on.
@@ -1298,7 +1276,7 @@ export class PocketApp {
                                 }
                             }
 
-                            return undefined;
+                            return guard(call, api, context);
                         },
                         afterTool: (_call, result, api) => {
                             // A secret that changed while the tool ran is hidden from its result too.
@@ -1311,12 +1289,34 @@ export class PocketApp {
                 ],
             }),
         );
+        this.depth = openDepth(this, readDepthFlags(this.dataDir), registry);
+        this.webs.depth = this.depth;
+        useRecordsV2(this.depth.flags.recordsV2);
+        // Owned stores replay host-declared record changes with the module off (`record-stores.ts`).
+        this.depth.ownedStores?.ops.register(
+            "record.applyChanges",
+            recordApplyChangesExecutor(this.webs.stores),
+        );
+
+        // And knot summaries and retirements, while knots are on (`knot-intents.ts`).
+        const knots = this.depth.knots;
+
+        if (knots !== undefined) {
+            for (const kind of ["knot.upsertSummary", "knot.retire"] as const) {
+                this.depth.ownedStores?.ops.register(kind, knotIntentExecutor(knots, kind));
+            }
+        }
+
+        // Beta 5 seams (`beta5-contracts.md`): the data engine, and `web.native` over `host.loadNativeAddon`.
+        this.data = createDataService(this);
+        this.webs.data = this.data;
+
         const host = createPocketHost(this, registry, {
-            registerModelProvider: (provider, config) =>
-                this.#registerModelProvider(provider, config),
             shapers: this.#shapers,
             restoredThrough: () => this.#restoredThrough,
         });
+
+        this.webs.native = host.loadNativeAddon as ExtensionWebs["native"];
 
         this.#registry = registry;
         const dropIn = join(this.dataDir, "extensions");
@@ -1351,13 +1351,31 @@ export class PocketApp {
             this.#log(`The drop-in folder has no _pocket.d.ts: ${describe(error)}`);
         }
 
+        const builtIn = join(APP_ROOT, "src", "server", "extensions");
+
+        this.moduleEdits = new ModuleEdits(join(dropIn, ".edits"), builtIn, this.config);
+        this.moduleEdits.open();
         this.loader = new ExtensionLoader(
             registry,
             host,
-            { builtIn: join(APP_ROOT, "src", "server", "extensions"), dropIn },
+            { builtIn, dropIn },
             (file) => this.config.extensionChoice(file),
             {
                 webs: this.webs,
+                // None while every depth flag is off: the loader then runs no hook at all.
+                ...(anyDepth(this.depth.flags) && { hooks: this.loaderHooks }),
+                recordHistory: (module) => recordHistory(this.#storage, module),
+                edits: this.moduleEdits,
+                groups: this.#groups,
+                editFailed: (file, revision, why) =>
+                    void this.customizations.editFailed(file, revision, why),
+                holdSave: (file, card) => this.customizations.holdSave(file, card),
+                powers: this.customizations.powers,
+                turnOff: (file) => {
+                    if (this.config.extensionChoice(file) === true) {
+                        this.config.setExtensionEnabled(file, false);
+                    }
+                },
                 // What a module's load says can name the server's folders, or quote a provider: the owner's to read.
                 notify: (level, message) => this.ownerNotice(level, message),
                 // A module that sends its extensions to PiP came or went: each PiP runs with the list now. Before the
@@ -1395,7 +1413,6 @@ export class PocketApp {
             this.#log(`The extension gallery could not check its updates: ${describe(error)}`);
         });
         await this.#themeDefaultStillHere();
-        await this.loader.loadAll();
 
         const dbPath = join(this.dataDir, "pocket.sqlite");
         const db = await openNodeSqliteDatabase(dbPath);
@@ -1411,6 +1428,9 @@ export class PocketApp {
         this.#dbPath = dbPath;
         this.#storage = storage;
         this.#openingStorage = storage;
+        // A drop-in's record contract must fit even on the first load, before it can install anything.
+        await this.loader.loadAll();
+        await this.modelProviders.loaded();
         this.harness = await Harness.open(
             storage,
             {
@@ -1525,6 +1545,8 @@ export class PocketApp {
         // Before any work goes on: an old process could still write.
         await this.agentProcesses.sweep();
         await this.#recoverWorktrees();
+        // Knots move to their host tables (by verified backup only) before owned-store intents resume (beta 5 §2.2).
+        await this.depth.knots?.store.ready().catch(() => {});
         this.harness.resume();
         this.#resumed = true;
         this.#armWake(this.#wakeAt);
@@ -1566,6 +1588,7 @@ export class PocketApp {
 
         this.#restoredThrough = Number(newest.items[0]?.id ?? 0);
         this.#noteRemoved((await this.harness.snapshot(DeletedDoc, context))?.items);
+        this.#sharing = new SessionSharing(await this.harness.snapshot(SharingDoc, context));
         this.#sessions = { ...((await this.harness.snapshot(SessionsDoc, context))?.items ?? {}) };
         this.#rebuildLinkedChildren();
         const conversations: ConversationId[] = [];
@@ -1859,6 +1882,25 @@ export class PocketApp {
         }, 100);
     }
 
+    /**
+     * The sharing graph changed: Knots (flag `universalKnots`) checks its roles again. An error is reported and never
+     * reaches the commit path. Optional while Knots has no `sharingChanged` (Track 5).
+     */
+    #knotsSharingChanged(): void {
+        const knots = this.depth.knots as { sharingChanged?: () => Promise<void> } | undefined;
+
+        if (knots?.sharingChanged === undefined) {
+            return;
+        }
+
+        // After the commit, and an error thrown at once is caught as well as a rejection.
+        void Promise.resolve()
+            .then(() => knots.sharingChanged?.())
+            .catch((error: unknown) => {
+                console.error("Knots could not apply a sharing change:", error);
+            });
+    }
+
     /** A document changed: the views that show it update. True when the session list changed too. */
     #documentCommitted(
         change: Extract<DocumentCommitChange, { type: "document" }>,
@@ -1872,6 +1914,46 @@ export class PocketApp {
         // A retired document reads as none.
         const value = change.kind === "change" ? change.value : null;
         let sessionsChanged = false;
+
+        if (kind === SharingDoc.definition.kind && value) {
+            const before = this.#sharing;
+
+            this.#sharing = new SessionSharing(value as AppSharing);
+
+            if (before.restricted || this.#sharing.restricted) {
+                const changed = new Set<string>();
+
+                for (const user of this.config.users) {
+                    if (user.role === "owner" || user.sessions !== undefined) {
+                        continue;
+                    }
+
+                    if (this.#sharing.lostAccess(before, user)) {
+                        changed.add(user.id);
+                        void this.#accessChanged(user.id);
+                    } else if (before.lostAccess(this.#sharing, user)) {
+                        changed.add(user.id);
+                    }
+                }
+
+                for (const client of this.#clients) {
+                    this.#recheckTab(client, client.user, before);
+
+                    // A new grant must not let the tab save its newly visible session under the old stamp.
+                    if (changed.has(client.user.id)) {
+                        client.send("session-access", this.sessionUser(client.user));
+                    }
+
+                    this.recordWatch.revalidate(client);
+                }
+
+                this.things.revalidateAll();
+                this.#peopleChanged();
+                sessionsChanged = true;
+            }
+
+            this.#knotsSharingChanged();
+        }
 
         if (kind === ThingsDoc.definition.kind) {
             this.things.indexCommitted(
@@ -2087,6 +2169,8 @@ export class PocketApp {
                 ) {
                     this.#evict(client, "This session was removed.");
                 }
+
+                this.paneWatch.revalidate(client);
 
                 for (const peek of client.peeks ?? []) {
                     if (!this.canSee(client.user, peek)) {
@@ -2512,6 +2596,7 @@ export class PocketApp {
         level: "info" | "warning" | "error",
         message: string,
         conversationId?: ConversationId,
+        exceptUser?: string,
     ): void {
         this.#log(`[${level}] ${message}`);
 
@@ -2520,13 +2605,18 @@ export class PocketApp {
             // about PiP reaches the tabs with its panel open too: the panel has no notices of its own.
             const reaches =
                 conversationId === undefined
-                    ? client.user.sessions === undefined
+                    ? client.user.sessions === undefined &&
+                      (client.user.role === "owner" || !this.#sharing.restricted)
                     : (client.conversationId === conversationId ||
                           client.pip?.conversationId === conversationId) &&
                       this.canSee(client.user, conversationId);
 
-            if (reaches) {
-                client.send("notice", { level, message });
+            if (reaches && client.user.id !== exceptUser) {
+                client.send("notice", {
+                    level,
+                    message,
+                    ...(conversationId === undefined ? { global: true } : {}),
+                });
             }
         }
     }
@@ -2547,14 +2637,24 @@ export class PocketApp {
         return true;
     }
 
+    /**
+     * The owner notices of the start that no tab received (the knots' read-only or held notice, for one): the owner's
+     * first tab gets them when it connects. Undefined once an owner tab connected.
+     */
+    #startNotices: { level: "info" | "warning" | "error"; message: string }[] | undefined = [];
+
     /** A notice for the owner's tabs alone: about what only they may change. */
     ownerNotice(level: "info" | "warning" | "error", message: string): void {
         this.#log(`[${level}] ${message}`);
 
         for (const client of this.#clients) {
             if (client.user.role === "owner") {
-                client.send("notice", { level, message });
+                client.send("notice", { level, message, global: true });
             }
+        }
+
+        if (this.#startNotices !== undefined && this.#startNotices.length < 20) {
+            this.#startNotices.push({ level, message });
         }
     }
 
@@ -2652,7 +2752,15 @@ export class PocketApp {
         this.#sendUsage(client);
 
         if (client.user.role === "owner" && this.themes.failure !== undefined) {
-            client.send("notice", { level: "warning", message: this.themes.failure });
+            client.send("notice", { level: "warning", message: this.themes.failure, global: true });
+        }
+
+        if (client.user.role === "owner" && this.#startNotices !== undefined) {
+            for (const notice of this.#startNotices) {
+                client.send("notice", { ...notice, global: true });
+            }
+
+            this.#startNotices = undefined;
         }
 
         if (arriving) {
@@ -2691,6 +2799,7 @@ export class PocketApp {
             }
 
             client.switchSeq = seq;
+            this.paneWatch.drop(client);
             const previous = client.conversationId;
 
             if (previous !== undefined) {
@@ -2797,7 +2906,9 @@ export class PocketApp {
         }
 
         client.peeks = undefined;
+        this.paneWatch.drop(client);
         this.widgetWatch.drop(client);
+        this.recordWatch.drop(client);
         this.#closePip(client);
 
         if (!this.#online(client.user.id)) {
@@ -3350,11 +3461,16 @@ export class PocketApp {
         const scope = viewer.sessions;
 
         return this.config.users
-            .filter(
-                (each) =>
-                    scope === undefined ||
-                    each.sessions === undefined ||
-                    each.sessions.some((id) => scope.includes(id)),
+            .filter((each) =>
+                scope === undefined
+                    ? viewer.role === "owner" ||
+                      each.sessions === undefined ||
+                      each.sessions.some((id) =>
+                          this.canSee(viewer, Number(id) as unknown as ConversationId),
+                      )
+                    : scope.some((id) =>
+                          this.canSee(each, Number(id) as unknown as ConversationId),
+                      ),
             )
             .map((each) => ({
                 id: each.id,
@@ -3365,7 +3481,11 @@ export class PocketApp {
                 ...(each.lastSeen === undefined ? {} : { lastSeen: each.lastSeen }),
                 ...(each.sessions === undefined || scope !== undefined
                     ? {}
-                    : { sessions: each.sessions.map(Number) }),
+                    : {
+                          sessions: each.sessions
+                              .map(Number)
+                              .filter((id) => this.canSee(viewer, id as unknown as ConversationId)),
+                      }),
             }));
     }
 
@@ -3384,13 +3504,6 @@ export class PocketApp {
     /** The conversation that spawned a subagent's; undefined for any other conversation. */
     parentOf(id: ConversationId): ConversationId | undefined {
         return this.#parents.get(id);
-    }
-
-    /** Nothing more comes in this session: its Claude Code and its subagents' end, rather than wait for more. */
-    endClaudeCode(session: number): void {
-        this.claudeCode.end(
-            (id) => Number(this.rootOf(id as unknown as ConversationId)) === session,
-        );
     }
 
     /** The session a conversation belongs to: itself, or the session its subagent chain started from. */
@@ -3427,7 +3540,14 @@ export class PocketApp {
             return false;
         }
 
-        return user.sessions === undefined || user.sessions.includes(String(root));
+        // A single-session invitation is an independent grant and an absolute upper bound.
+        return user.sessions === undefined
+            ? this.#sharing.allows(user, root)
+            : user.sessions.includes(String(root));
+    }
+
+    mayInviteToSession(user: User, session: string) {
+        return user.role === "owner" || !this.#sharing.bound(session);
     }
 
     /** Resolve the recorded person again before deferred work acts. A removed session or person grants no access. */
@@ -3677,11 +3797,7 @@ export class PocketApp {
         const start = Number(source);
         const startMeta = this.#sessions[String(start)];
 
-        if (
-            startMeta === undefined ||
-            startMeta.pip !== undefined ||
-            (user.sessions !== undefined && !user.sessions.includes(String(start)))
-        ) {
+        if (startMeta === undefined || startMeta.pip !== undefined || !this.canSee(user, source)) {
             return [];
         }
 
@@ -3692,7 +3808,7 @@ export class PocketApp {
             return (
                 meta !== undefined &&
                 meta.pip === undefined &&
-                (user.sessions === undefined || user.sessions.includes(key))
+                this.canSee(user, id as unknown as ConversationId)
             );
         };
 
@@ -3882,7 +3998,7 @@ export class PocketApp {
         const all: SubagentEntry[] = [];
 
         for (const [id, list] of this.#subagentsBySession(user)) {
-            if (user?.sessions !== undefined && !user.sessions.includes(id)) {
+            if (user && !this.canSee(user, Number(id) as unknown as ConversationId)) {
                 continue;
             }
 
@@ -3965,7 +4081,7 @@ export class PocketApp {
 
     /** Close a room shortly after its last tab (or peek tile) left, unless one comes back first. */
     releaseRoom(room: Room): void {
-        if (room.clients.size === 0 && room.peekers.size === 0) {
+        if (room.clients.size === 0 && room.peekers.size === 0 && room.panes.size === 0) {
             room.closeLater(() => this.#rooms.delete(room.id));
         }
     }
@@ -3989,9 +4105,61 @@ export class PocketApp {
         return modelList(this.models, this.signInNeeded, scopedModels);
     }
 
+    /** Display only. Never publish a replacement as the shipped Plan hook in Freehand. */
+    #clientExtensions(): string[] {
+        const names = new Set(this.loader.extensionNames());
+
+        if (!this.commands.planAvailable) {
+            names.delete("pocket-plan");
+        } else if (!this.freehand) {
+            names.add("pocket-plan");
+        }
+
+        return this.webs.clientExtensions([
+            ...names,
+            ...(this.schedules.running ? ["pocket-schedules"] : []),
+            ...(this.watches.running ? ["pocket-pr-watch"] : []),
+        ]);
+    }
+
+    /**
+     * The page and hello attest to the same cache scope. A full account normally sees every ordinary
+     * session: stamp only its exceptions, not unrelated edits, roster details or the creation of a public
+     * session. A scoped invite ignores the graph. A keyed stamp does not disclose even guessable IDs.
+     */
+    sessionUser(user: User) {
+        const current = this.config.userById(user.id);
+
+        if (!current) {
+            return { ...helloUser(user), accessStamp: null };
+        }
+
+        const { id, role, sessions } = current;
+        const denied =
+            role !== "owner" && sessions === undefined && this.#sharing.restricted
+                ? Object.keys(this.#sessions).filter(
+                      (key) =>
+                          !this.#sharing.allows(current, Number(key) as unknown as ConversationId),
+                  )
+                : [];
+        const accessStamp = createHmac("sha256", this.config.ownerToken)
+            .update("pocket-session-cache-v1:")
+            .update(
+                JSON.stringify([
+                    id,
+                    role,
+                    sessions?.toSorted(),
+                    denied,
+                    [...this.#removed.keys()].sort(),
+                ]),
+            )
+            .digest("base64url");
+
+        return { ...helloUser(current), accessStamp };
+    }
+
     async hello(user: User) {
         return {
-            user: helloUser(user),
             users: this.people(user),
             models: await this.modelList(),
             guard: await this.guardStatus(),
@@ -3999,9 +4167,14 @@ export class PocketApp {
                 pocketVersion: pocketVersion(),
                 supervised: this.supervised,
                 startedAt: this.startedAt,
+                // Tabs remember in which run they imported a browser module (`importedIn`, `extension-ui.js`).
+                ...(user.role === "owner" && user.sessions === undefined
+                    ? { boot: this.boot }
+                    : {}),
                 home: homedir(),
                 defaultCwd: this.defaultCwd,
-                extensions: this.loader.extensionNames(),
+                extensions: this.#clientExtensions(),
+                declaredCommands: this.loader.declaredCommands(),
                 choices: this.#extensionChoices(user),
                 // The shortest repeat, so the Schedules sheet's editor keeps Save off for one the server refuses.
                 scheduleRepeatMinutes: this.schedules.limits.repeatMinutes,
@@ -4022,6 +4195,8 @@ export class PocketApp {
                 refreshModels: user.role === "owner",
                 // Tells the web app this server sends peek tiles (`POST /api/peeks`, `peek` events).
                 peeks: true,
+                // Workspace readers use the same bound as live tiles but get their own transcript deltas.
+                panes: MAX_PEEKS,
                 // And open widgets on the tab's own connection (`POST /api/widgets/open`, `widget` events).
                 widgets: true,
                 // Tells the web app it may show another session on the connection it has (`POST /api/switch`).
@@ -4065,6 +4240,9 @@ export class PocketApp {
                 modelAutoCompactAt: { ...this.config.modelAutoCompactAt },
                 // The most hours a run waits for a provider's limit to clear; 0: it does not wait (`limit-gate.ts`).
                 limitWaitHours: this.config.limitWaitHours,
+                // The depth feature flags this run opened with (`depth-flags.ts`); the page carries the same ones. With
+                // every flag off, none, as in 1.0.0-beta.3.
+                ...(anyDepth(this.depth.flags) ? { depth: this.depth.flags } : {}),
             },
             // Read after the guard's wait, so a connecting device does not replace a live update with an older list.
             folderFavorites: await this.folderFavorites.list(user),
@@ -4073,6 +4251,8 @@ export class PocketApp {
             widgetLayouts: await this.widgetLayouts.any(user),
             // Every theme folder, for Appearance and for the look this tab uses (`theme.js`).
             themes: this.themes.list(user.role === "owner"),
+            // Read after every wait: a sharing change while attaching must not restore an old stamp.
+            user: this.sessionUser(user),
         };
     }
 
@@ -4089,18 +4269,26 @@ export class PocketApp {
     }
 
     #browserModules(user: User) {
-        const tools = new Map(
-            this.loader
-                .list()
-                .map((each) => [
-                    each.file.replace(/\.ts$/, ""),
-                    each.extensions.flatMap((extension) => extension.tools),
-                ]),
+        const infos = new Map(
+            this.loader.list().map((each) => [each.file.replace(/\.ts$/, ""), each]),
         );
 
-        return this.webs
-            .clients(user)
-            .map((each) => ({ ...each, tools: tools.get(each.module) ?? [] }));
+        return this.webs.clients(user).map((each) => {
+            const info = infos.get(each.module);
+
+            const activation = info && this.config.extensionActivations[info.file];
+
+            return {
+                ...each,
+                tools: info?.extensions.flatMap((extension) => extension.tools) ?? [],
+                // The app it belongs to (beta 5 design §2.7): its key, and its name for the person.
+                ...(activation ? { app: appOf(activation.transformation) } : {}),
+                // The owner's tabs say how the owner's drop-ins do in them (`browserSays`), for the agent that writes one.
+                ...(user.role === "owner" && (info?.source === "drop-in" || each.edit !== undefined)
+                    ? { reports: true }
+                    : {}),
+            };
+        });
     }
 
     /** A tab's hello: what everyone gets, and the id of its own connection, which its peek lists name. */
@@ -4130,7 +4318,11 @@ export class PocketApp {
             for (const client of this.#clients) {
                 const scope = client.user.sessions;
 
-                if (scope === undefined && (!privateReview || client.user.role !== "owner")) {
+                if (
+                    scope === undefined &&
+                    (!this.#sharing.restricted || client.user.role === "owner") &&
+                    (!privateReview || client.user.role !== "owner")
+                ) {
                     this.#sendSessions(client, all, allJson);
                 } else {
                     // Scoped lists need their own metadata projection, not just a filter over the global list.
@@ -4148,9 +4340,11 @@ export class PocketApp {
                     board ??= this.subagents();
                     this.#sendBoard(
                         client,
-                        scope === undefined
+                        scope === undefined && !this.#sharing.restricted
                             ? board
-                            : board.filter((entry) => scope.includes(String(entry.id))),
+                            : board.filter((entry) =>
+                                  this.canSee(client.user, entry.id as unknown as ConversationId),
+                              ),
                     );
                 }
             }
@@ -4194,6 +4388,7 @@ export class PocketApp {
                 reason: request.reason.slice(0, ASK_REASON),
                 ...(request.requestedBy === undefined ? {} : { requestedBy: request.requestedBy }),
                 ...(request.form === undefined ? {} : { form: true as const }),
+                ...(request.customization === undefined ? {} : { customization: true as const }),
                 at: request.createdAt,
                 count: (kept?.count ?? 0) + 1,
             });
@@ -4276,7 +4471,7 @@ export class PocketApp {
         const spentBySession = this.spend.spentBySession();
         const teams = this.freehand
             ? undefined
-            : (this.webs.serviceOf("agent-teams") as AgentTeams | undefined);
+            : (this.webs.serviceOf("cap:agent-teams") as AgentTeams | undefined);
         // The sessions in a wait for a provider's limit, their subagents' included: when the next request goes out.
         const limited = new Map<string, number>();
 
@@ -4303,7 +4498,7 @@ export class PocketApp {
                 ([id, meta]) =>
                     // PiP is not a session people pick: it shows in its own panel (`pip.ts`).
                     meta.pip === undefined &&
-                    (user?.sessions === undefined || user.sessions.includes(id)),
+                    (!user || this.canSee(user, Number(id) as unknown as ConversationId)),
             )
             .map(([id, meta]) => {
                 const model = this.#agents.get(Number(id) as unknown as ConversationId)?.model;
@@ -4331,7 +4526,7 @@ export class PocketApp {
                 const queued = this.#inbox.get(Number(id) as unknown as ConversationId);
                 const step = this.#steps.get(Number(id) as unknown as ConversationId);
                 // Which of Pi's sessions it continues is the owner's to know (the Pi sessions sheet), not the list's.
-                const { fromPi: _fromPi, linkedFrom, step: _step, ...shown } = meta;
+                const { fromPi: _fromPi, linkedFrom, step: _step, forkedFrom, ...shown } = meta;
                 // Linking does not share the origin: do not leak its id to someone who only sees the new chat.
                 const origin =
                     linkedFrom === undefined ? undefined : this.#sessions[String(linkedFrom.id)];
@@ -4351,8 +4546,9 @@ export class PocketApp {
                 return {
                     id: Number(id),
                     ...shown,
+                    ...this.#forkOrigin(forkedFrom, user),
                     ...linkage,
-                    ...(teams?.strictDelegation(Number(id)) ? { strictDelegation: true } : {}),
+                    ...(teams?.strictDelegation?.(Number(id)) ? { strictDelegation: true } : {}),
                     ...(step === undefined ? {} : { step }),
                     busy,
                     waiting: ask !== undefined || card !== undefined,
@@ -4552,20 +4748,7 @@ export class PocketApp {
     }
 
     async classifyRunOutcome(id: ConversationId, answerId: number, answer: string) {
-        const service = this.webs.serviceOf("run-outcomes") as RunOutcomes | undefined;
-
-        if (service === undefined) {
-            return undefined;
-        }
-
-        try {
-            return await service.label(
-                `${String(id)}:${answerId}`,
-                this.hidden.replace(answer, id),
-            );
-        } catch {
-            return undefined;
-        }
+        return classifyRunOutcome(this, id, answerId, answer);
     }
 
     /** The conversations with a run going. */
@@ -4769,7 +4952,15 @@ export class PocketApp {
         return `Conversation ${String(id)}`;
     }
 
-    conversationInfo(room: Room) {
+    /** Lists and room updates use the same source check. Internal callers can request the unfiltered metadata. */
+    #forkOrigin(forkedFrom: SessionMeta["forkedFrom"], user?: User) {
+        return forkedFrom &&
+            (!user || this.canSee(user, forkedFrom.id as unknown as ConversationId))
+            ? { forkedFrom }
+            : {};
+    }
+
+    conversationInfo(room: Room, user?: User) {
         const meta = this.#sessions[String(room.id)];
         const agent = (room.value?.docs["pi.agent"] ?? {}) as AgentState;
         const forkedFrom = meta?.forkedFrom;
@@ -4796,8 +4987,7 @@ export class PocketApp {
             ...(meta?.pip === undefined ? {} : { pip: true }),
             ...(room.parent === undefined ? {} : { parent: room.parent }),
             ...(room.subagentName === undefined ? {} : { subagentName: room.subagentName }),
-            // Each browser finds the source's title in its own session list, so only people who can open it get a link.
-            ...(forkedFrom === undefined ? {} : { forkedFrom }),
+            ...this.#forkOrigin(forkedFrom, user),
             // The session's spend with its subagents', and its limit, with what counts against it.
             spend: {
                 spent: subagent
@@ -4879,6 +5069,15 @@ export class PocketApp {
             return "Only the owner can allow this call.";
         }
 
+        // A drop-in runs with the owner's rights: only the owner's own request, with nobody else's since, turns one on.
+        if (
+            request.customization !== undefined &&
+            (request.requestedBy !== user.id ||
+                this.attribution.requesterOf(request.conversationId) !== user.id)
+        ) {
+            return "This change was not asked for by you, or someone else wrote here since. Ask Pi for it again.";
+        }
+
         if (this.config.approvalRule !== "others" || user.role === "owner") {
             return undefined;
         }
@@ -4893,6 +5092,8 @@ export class PocketApp {
         allow: boolean,
         user: User,
         values?: unknown,
+        /** `Customizations.allow` checked it, and turned the drop-in on. */
+        turnedOn = false,
     ): Promise<boolean> {
         const current = this.config.userById(user.id);
 
@@ -4911,12 +5112,35 @@ export class PocketApp {
             throw new HttpError(403, "Only the owner can decline this call.");
         }
 
-        const refused = allow ? this.cannotAllow(current, request) : undefined;
+        // A plain Allow (from a notification, an embedder, or an older page) never turns code on.
+        if (allow && request.customization !== undefined && !turnedOn) {
+            throw new HttpError(
+                409,
+                request.customization.disable
+                    ? "Open the session in Pi Pocket to review what turns off."
+                    : "Open the session in Pi Pocket to turn this on.",
+            );
+        }
+
+        const refused = allow && !turnedOn ? this.cannotAllow(current, request) : undefined;
 
         if (refused !== undefined) {
             throw new HttpError(403, refused);
         }
 
+        // An older choice card must not approve a replacement that reuses the same tool call id.
+        if (
+            allow &&
+            !request.form &&
+            !request.choice &&
+            values &&
+            typeof values === "object" &&
+            "choiceId" in values
+        ) {
+            throw new HttpError(409, "That approval card has changed. Open the current card.");
+        }
+
+        const choice = allow && request.choice ? approvedChoice(request.choice, values) : undefined;
         let given: Record<string, string> | undefined;
 
         // An ask's answer is what was typed, each field filled in: a plain Allow (from a notification, say) is not one.
@@ -4934,6 +5158,7 @@ export class PocketApp {
                 by: user.name,
                 ...(request.ownerOnly === true ? { userId: current.id } : {}),
                 ...(given === undefined ? {} : { values: given }),
+                ...(choice === undefined ? {} : { choice }),
             })
         ) {
             return false;
@@ -5069,19 +5294,10 @@ export class PocketApp {
                 continue;
             }
 
-            if (
-                client.conversationId !== undefined &&
-                !this.canSee(updated, client.conversationId)
-            ) {
-                this.#evict(client, "This session is no longer shared with you.");
-            }
-
-            for (const id of client.peeks ?? []) {
-                if (!this.canSee(updated, id)) {
-                    client.peeks?.delete(id);
-                    this.#unpeek(client, id);
-                }
-            }
+            this.#recheckTab(client, updated);
+            // Do not wait for the asynchronous hello before marking saves with the new scope.
+            client.send("session-access", this.sessionUser(updated));
+            this.recordWatch.revalidate(client);
         }
 
         this.things.revalidateAll();
@@ -5162,6 +5378,36 @@ export class PocketApp {
         this.#peopleChanged();
 
         return Promise.all([cleanup, forgotten]).then(() => {});
+    }
+
+    #recheckTab(client: Client, updated: User, before?: SessionSharing) {
+        const id = client.conversationId;
+
+        if (id !== undefined && !this.canSee(updated, id)) {
+            this.#evict(client, "This session is no longer shared with you.");
+        } else if (id !== undefined) {
+            // A fork can stay open under an independent grant while its source becomes private.
+            const source = this.#sessions[String(id)]?.forkedFrom?.id as unknown as
+                ConversationId | undefined;
+
+            if (
+                source !== undefined &&
+                (!before ||
+                    (updated.sessions === undefined &&
+                        before.allows(updated, source) !== this.#sharing.allows(updated, source)))
+            ) {
+                this.scheduleRoom(id);
+            }
+        }
+
+        this.paneWatch.revalidate(client);
+
+        for (const id of client.peeks ?? []) {
+            if (!this.canSee(updated, id)) {
+                client.peeks?.delete(id);
+                this.#unpeek(client, id);
+            }
+        }
     }
 
     /** Take a tab out of a conversation it may no longer see; it keeps app-wide events. */
@@ -5357,14 +5603,21 @@ export class PocketApp {
         return this.#registry?.snapshot().extension("pocket-freehand") !== undefined;
     }
 
-    /** Whether Lancet Guard's module is on here; Pi's own setting may still turn the guard off. */
+    /**
+     * Whether Lancet Guard's module is on here, or another that offers the capability `guard`; Pi's own setting may still
+     * turn the guard off. A module's word only adds checks: none can say that the guard is off.
+     */
     guardOn(): boolean {
-        return this.loader.enabled(GUARD_FILE);
+        return this.loader.enabled(GUARD_FILE) || this.webs.provider("cap:guard") !== undefined;
     }
 
     /** Whether the owner has Lancet Guard off, here or in Pi's own setting. One that is on but not ready, or missing, is not off. */
     guardOff(): boolean {
-        return this.config.extensionChoice(GUARD_FILE) !== true || this.guard.switchedOff;
+        const chosenOff =
+            this.config.extensionChoice(GUARD_FILE) !== true &&
+            this.webs.provider("cap:guard") === undefined;
+
+        return chosenOff || this.guard.switchedOff;
     }
 
     guardStatus(): Promise<GuardStatus> {
@@ -5377,12 +5630,30 @@ export class PocketApp {
         return extensions(this, user);
     }
 
-    setExtensionEnabled(user: User, file: string, enabled: boolean): Promise<void> {
-        return setExtensionEnabled(this, this.#owner, user, file, enabled);
+    setExtensionEnabled(
+        user: User,
+        file: string,
+        enabled: boolean,
+        source?: "customization",
+        activation?: ExtensionActivation,
+    ): Promise<void> {
+        return setExtensionEnabled(this, this.#owner, user, file, enabled, source, activation);
     }
 
-    reloadExtension(file: string): Promise<void> {
-        return reloadExtension(this, this.#owner, file);
+    /** After a drop-in went on with its first staged version (`customizations.ts`). */
+    extensionTurnedOn(user: User, file: string): Promise<void> {
+        return extensionTurnedOn(this, this.#owner, user, file);
+    }
+
+    /** After the version of a built-in module changed: its secrets, and what each tab loads. */
+    async moduleChanged(): Promise<void> {
+        this.secrets.sync();
+        await this.#refreshClients();
+    }
+
+    /** `card`: the digest of the files that the owner's card showed, for a direct save that waited for it. */
+    reloadExtension(file: string, card?: string, shown?: readonly string[]): Promise<void> {
+        return reloadExtension(this, this.#owner, file, card, shown);
     }
 
     setupGuardModel(user: User): Promise<void> {
@@ -5462,6 +5733,10 @@ export class PocketApp {
         return extensionSettings(this, user, module);
     }
 
+    extensionPreferences(user: User, module: string, change?: unknown) {
+        return extensionPreferences(this, user, module, change);
+    }
+
     setExtensionSettings(user: User, module: string, change: unknown) {
         return setExtensionSettings(this, user, module, change);
     }
@@ -5536,9 +5811,14 @@ export class PocketApp {
 
     // ─── Browser ────────────────────────────────────────────────────────────
 
-    /** The browser is on while its extension module is: the owner turns both off together in Extensions. */
+    /** The browser is on while a module that is on offers it (`web.provide` with the capability `browser`). */
     browserOn(): boolean {
-        return this.loader.extensionNames().includes(BROWSER_EXTENSION);
+        return this.webs.provider("cap:browser") !== undefined;
+    }
+
+    /** Whether a module that is on installs this durable task. */
+    installsTask(task: AnyTask): boolean {
+        return this.#registry?.snapshot().task(task.definition.name) === task;
     }
 
     #browserEvent(conversationId: ConversationId, state: BrowserState) {
@@ -5619,6 +5899,7 @@ export class PocketApp {
 
     close(): Promise<void> {
         this.#closing ??= (async () => {
+            this.customizations.close();
             // First, while everything still works: stop automatic housekeeping and let in-flight worktree
             // removals finish their commits. Not for long: the rest must close too, and the next start finishes
             // any removal cut off after git.
@@ -5685,6 +5966,16 @@ export class PocketApp {
                 }),
             ]);
             clearTimeout(limit);
+            // After the modules' cleanups, before the storage closes.
+            await Promise.allSettled(
+                [
+                    this.depth.ownedStores,
+                    this.depth.agentFacets,
+                    this.depth.depBuilder,
+                    this.depth.knots,
+                    this.data,
+                ].map((service) => service?.close()),
+            );
             let storageClosed = false;
 
             try {
@@ -5716,7 +6007,7 @@ export class PocketApp {
 
                 await this.agentProcesses.close();
             } finally {
-                await this.claudeCode.close();
+                await this.modelProviders.close();
                 // After the harness: a browser call cut off by the stop resumes as interrupted, not as failed.
                 await this.browsers.closeAll({ final: true }).catch(() => {});
 
@@ -5792,4 +6083,14 @@ async function codingTools(log: (line: string) => void) {
 
         return inAgentProcess(CodingTools);
     }
+}
+
+/**
+ * An app as the browser names it: its full key (`name#hash`, `extensionActivations`) and its name for the person, the
+ * name part of the key, which is the manifest's `app` name (or the module's) that made it.
+ */
+function appOf(key: string): { key: string; title: string } {
+    const at = key.lastIndexOf("#");
+
+    return { key, title: at > 0 ? key.slice(0, at) : key };
 }

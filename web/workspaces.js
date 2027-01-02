@@ -6,7 +6,7 @@ import { openSheet } from "./panel-state.js";
 import { personStorage } from "./person-storage.js";
 import { nameOf } from "./sheets/paths.js";
 import { inWorkspace, openId, uid, store } from "./store-state.js";
-import { api, navigate, scoped } from "./store.js";
+import { api, scoped } from "./store.js";
 import { prefs } from "./theme.js";
 import { html, Icon } from "./ui.js";
 import { colorsFor, letterOf, workspacesOf } from "./workspaces-model.js";
@@ -229,68 +229,17 @@ export async function deleteWorkspace(item) {
 export const startInWorkspace = (item, from, fromList = false) =>
     openSheet({ type: "workspace-start", id: item.id, from, fromList });
 
-/** A workspace's mark, in its color: the letter of a name the person gave, or a folder for one that is only a folder. */
+/** What stands for a workspace: its color, and the letter of a name that the person gave. */
+export const workspaceColor = (item) => all().colors.get(item.id) ?? "var(--muted)";
+export const workspaceLetter = (item) => (item.named ? letterOf(item.name) : null);
+
+/** A workspace's mark, in its color: its letter, or a folder for one that is only a folder. */
 export const WorkspaceMark = ({ item }) =>
     html`<span
         class="workspace-mark"
-        style=${`--folder:${all().colors.get(item.id) ?? "var(--muted)"}`}
+        style=${`--folder:${workspaceColor(item)}`}
         aria-hidden="true"
-    >${item.named ? letterOf(item.name) : html`<${Icon} name="folder" size=${11} />`}</span>`;
-
-/** The sidebar's title: what it shows, and the way to another workspace. `children`: that the connection is lost. */
-export function WorkspaceTitle({ children }) {
-    const item = currentWorkspace();
-    const name = item?.name ?? "All sessions";
-
-    return html`<button
-        class="workspace-title"
-        data-part="workspace-title"
-        aria-haspopup="dialog"
-        aria-label=${`${name}. Change workspace`}
-        title=${`${name} · Change workspace`}
-        onClick=${() => openSheet({ type: "workspaces" })}
-    >
-        ${item && html`<${WorkspaceMark} item=${item} />`}
-        <span class="workspace-title-name">${name}</span>
-        <${Icon} name="down" size=${14} />
-        ${children}
-    </button>`;
-}
-
-/** What a workspace hides must still show: a line for the sessions elsewhere that need the person. `needs`: whether one does. */
-export function NeedsElsewhere({ needs }) {
-    const at = currentWorkspace();
-
-    if (!at) {
-        return null;
-    }
-
-    const waiting = store.state.sessions.filter(
-        (session) => !session.archived && workspaceOf(session)?.id !== at.id && needs(session),
-    );
-
-    if (waiting.length === 0) {
-        return null;
-    }
-
-    const places = [...new Set(waiting.map(workspaceOf))];
-    const place = places.length === 1 ? places[0].name : "other workspaces";
-
-    const go = () =>
-        waiting.length === 1
-            ? navigate(waiting[0].id)
-            : places.length === 1
-              ? showWorkspace(places[0].id)
-              : openSheet({ type: "workspaces" });
-
-    return html`<button class="workspace-elsewhere" data-part="workspace-elsewhere" onClick=${go}>
-        <span class="workspace-elsewhere-dot" aria-hidden="true"></span>
-        <span>
-            ${waiting.length === 1 ? "1 session needs you" : `${waiting.length} sessions need you`}${` in ${place}`}
-        </span>
-        <${Icon} name="chevron" size=${13} />
-    </button>`;
-}
+    >${workspaceLetter(item) ?? html`<${Icon} name="folder" size=${11} />`}</span>`;
 
 // The list follows the open session: one from a notification or the launcher shows in its own workspace.
 // `undefined`: none yet, so that a page that a notification opened does it too.

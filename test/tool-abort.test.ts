@@ -9,6 +9,7 @@ import createPip from "../src/server/extensions/pip.ts";
 import createSchedules from "../src/server/extensions/schedules.ts";
 import createTriggers from "../src/server/extensions/triggers.ts";
 import type { PocketHost } from "../src/server/host.ts";
+import type { Host, Web } from "../types/pocket.d.ts";
 import { cleanUp, newSession, openApp, owner, root, scriptedModel } from "./helpers.ts";
 
 const stopped = withAbortSignal(AbortSignal.abort(), BACKGROUND_CONTEXT);
@@ -26,22 +27,30 @@ test("a stopped memory call saves, changes, and forgets no lesson", async () => 
     const host = {
         requesterOf: () => "alex",
         memory: {
-            scopes: ["project", "everywhere", "session"],
-            project: async () => "/work",
-            applying: async () => [],
+            maxText: 500,
             add: async () => {
                 writes.push("add");
 
                 return { id: "m1", scope: "project", text: "x" };
             },
-            change: async () => {
-                writes.push("change");
+            update: async () => {
+                writes.push("update");
 
-                return { id: "m1", scope: "project", text: "x" };
+                return { lesson: { id: "m1", scope: "project", text: "x" }, proposed: false };
+            },
+            remove: async () => {
+                writes.push("remove");
+
+                return { lesson: { id: "m1", scope: "project", text: "x" }, proposed: false };
             },
         },
-    } as unknown as PocketHost;
-    const tool = createMemory(host).tools!.find((each) => each.name === "memory")!;
+    } as unknown as Host;
+    const web = {
+        provide: () => {},
+        client: (name: string) => assert.equal(name, "memory"),
+        settings: () => {},
+    } as unknown as Web;
+    const tool = createMemory(host, web).tools!.find((each) => each.name === "memory")!;
 
     for (const args of [
         { action: "add", text: "Run npm test." },

@@ -49,13 +49,27 @@ const lookup = Object.assign(defineTool({ … }), {
 
 Since 0.29.0, experimental: it can change in a minor release. This is an addition, so the API version stays 2. Older Pi Pocket ignores the field; it does not add the tool. A gallery entry that needs this behavior sets `minPocket` ([API versions](reference/api-versions.md)).
 
+## Persisted script calls
+
+If a tool needs its own persisted call, for example to create a subagent, mark the registration after `defineTool`:
+
+```typescript
+import type { ToolOptions } from "pi-pocket";
+
+Object.assign(tool, { codemode: "durable" } satisfies ToolOptions);
+```
+
+Since 1.0.0, experimental. Codemode uses Durable's `api.executeTool` for this tool instead of calling `execute` itself. The session must already allow the tool. Durable validates the arguments and runs the hooks once. It gives each call a distinct task and key. Pass the actual `api` and `context` to checked actions. The option grants no permissions and does not change replay policy.
+
+For a tool without an output schema, the script gets its bounded text and diagnostics as usual. For a tool with an output schema it gets the program value as text, encoded as JSON unless already a string. A failed call rejects. A script waits for a parked Durable call. When the script ends, Durable cancels unfinished calls, not independent work they already started. Older versions ignore the option.
+
 ## Return a result
 
 - Return `{ output: [{ type: "text", text }] }`. The model reads the text.
 - Pi Durable 1.2 renamed the result field `content` to `output`. Pi Pocket still reads `content` from what `execute` of a drop-in's tool returns, but new code must use `output`. A hook (`afterTool`) or a wrap (`wrapTool`) that reads or returns a result must use `output` too. A module that returns `output` exports `pocketApi = 2` ([API versions](reference/api-versions.md)): Pi Pocket 0.18 then refuses it with a clear message.
 - To give the model an error, throw an `Error`. The model gets its message as an error result.
 - `api.output(text)` streams output while the tool runs. When `execute` returns no `output`, this output becomes the result.
-- Since Pi 1.6 (Pi Pocket 0.30.0), `execute` can return a park in place of a result, as Pi Durable's README tells; since Pi 1.7 (Pi Pocket 0.31.0), parks are tagged (`{ kind: "sleep", … }` or `{ kind: "wait", … }`). A park has no result fields: a wrap (`wrapTool`) that reads a result must let a park through. A call from a codemode script cannot park: Pi Pocket calls the tool's `cancel`, and the script's call fails with an error.
+- Since Pi 1.6 (Pi Pocket 0.30.0), `execute` can return a park in place of a result, as Pi Durable's README tells; since Pi 1.7 (Pi Pocket 0.31.0), parks are tagged (`{ kind: "sleep", … }` or `{ kind: "wait", … }`). A park has no result fields: a wrap (`wrapTool`) that reads a result must let a park through. A call from a codemode script without `codemode: "durable"` cannot park: Pi Pocket calls the tool's `cancel`, and the script's call fails with an error.
 
 ## Restarts and replays
 

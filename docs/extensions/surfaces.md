@@ -4,6 +4,24 @@ Surfaces are the interactive cards that Pi shows with its `ui` tool: a flat layo
 
 **Experimental, since 0.31.0.** `web.surfaceComponent` and `pocket.surfaceComponent` can change in a minor release, but never in a patch release ([API stability](policies/api-stability.md#experimental)). A module for an older server checks that `web.surfaceComponent` is a function, and a gallery entry that needs it sets `minPocket` to `0.31.0`.
 
+## Show a card from your own tool
+
+`host.cards` is experimental (API 2). It does not need the `ui` tool. In your tool's `execute`, bind the **current** Durable `api` and `context`. The server verifies the live task, its actual conversation and call, the worker policy, and the requester's current access. It chooses the stored identity and covers the same layout, patch, and size checks as `ui`. You cannot choose another requester or give a card a relay destination.
+
+```typescript
+const call = host.cards.forTool(api, context);
+const result = await call.show({
+    title: "One button",
+    components: [{ type: "Button", label: "Vote", action: { event: { name: "vote" } } }],
+});
+if (result.kind === "sleep") return result;
+return { output: [{ type: "text", text: "Poll shown" }], details: result.details };
+```
+
+Use one operation per call for safe replay. To park the tool, set `minutes` on `show` or use `wait(id, minutes)`. Return the sleep unchanged. With an `api.checkpoint`, call `resume()` instead of showing a second card. Return a new sleep unchanged. Otherwise handle `action`, `gone`, `expired`, and `cancelled`. Treat `action.values` as untrusted data. In the tool's `cancel`, call `host.cards.forTool(api, context).cancel()`. Existing waits keep their original requester, including across restarts. A policy change can block a new card without stranding a wait.
+
+`patch(id, ops)` and `close(id, note?)` update existing cards. `source(name)` gives an A2UI adapter a copy of the last source and revision for a checked partial update. Import `CardInput`, `CardWake`, `SurfaceError`, `LIMITS`, and `cleanString` from `pi-pocket/api/cards`. See the [built-in tool](../../src/server/extensions/surfaces.ts) for a full example.
+
 ## Add a component
 
 A component has two halves, as a code fence has ([browser modules](browser-modules.md)):

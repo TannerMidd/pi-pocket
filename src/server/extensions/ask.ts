@@ -3,13 +3,13 @@
  */
 import { arr, bool, obj, opt, str } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
-import type { AskField, PocketHost } from "../host.ts";
+import type { AskField, Host as PocketHost } from "pi-pocket";
 
 const DESCRIPTION =
     "Ask the person questions on a card, with answers to tap; they can also type their own. " +
     "It waits, maybe for hours, and returns one line per question: `header: answer`.";
 
-const GUIDE = `Use the ask tool when a decision changes the work and only the person can make it: the scope, a behavior choice, or a trade-off. Put all your questions in one call, and the option you recommend first, with "(Recommended)" at the end of its label. Not for a yes or no that a plain sentence covers, or for permission to run tools (the guard asks for that). Never ask the same thing twice.`;
+const GUIDE = `Use ask when a decision changes the work and only the person can make it: scope, a behavior choice, or a trade-off. Put all questions in one call, the recommended option first with "(Recommended)" at the end of its label. Not for a yes or no that a plain sentence covers, or for permission to run tools (the guard asks for that). Never ask the same thing twice.`;
 
 const DECLINED =
     "The person declined to answer. Do not ask again at once; go on with your best judgment, or ask in plain text.";

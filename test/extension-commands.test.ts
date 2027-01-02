@@ -198,11 +198,7 @@ test("a failed reload keeps the commands, and turning the module off takes them 
 
     writeFileSync(join(app.dataDir, "extensions", FILE), MODULE);
     await app.setExtensionEnabled(owner(app), FILE, false);
-    // The built-in Design module has a command of its own: what the drop-in had is gone.
-    assert.deepEqual(
-        app.webs.commands().filter((each) => each.name !== "design-open"),
-        [],
-    );
+    assert.ok(!app.webs.commands().some((command) => command.name === "count-here"));
 
     const id = await newSession(app);
 

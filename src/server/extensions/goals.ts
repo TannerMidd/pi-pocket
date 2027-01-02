@@ -3,10 +3,16 @@
  * each of Pi's final answers the check runs in the session's folder; while it fails, Pi gets the end of its output
  * and goes on. While this is off, goals do nothing.
  */
-import { defineExtension, GenerationTask, hook, section } from "@earendil-works/pi-durable";
-import { GoalDoc, PlanDoc } from "../docs.ts";
-import { GOAL_PREFIX, GOALS_EXTENSION } from "../goals.ts";
-import type { PocketHost } from "../host.ts";
+import {
+    type ConversationId,
+    defineExtension,
+    GenerationTask,
+    hook,
+    section,
+} from "@earendil-works/pi-durable";
+import type { Host, Web } from "pi-pocket";
+import { GOAL_PREFIX, GoalDoc } from "pi-pocket/api/goals";
+import { PlanDoc } from "pi-pocket/api/plan";
 
 /** The check of one answer, kept in its generation task: a restart runs the hook again, but not the check. */
 const CHECK_MEMO = "pocket.goal-check";
@@ -22,15 +28,30 @@ const CUT_OFF = {
     cutOff: true,
 } as const;
 
-export default function createGoals(host: PocketHost) {
+export default function createGoals(host: Host, web: Web) {
+    // The app takes a goal only while a module provides this.
+    web.provide({}, { capability: "goals" });
+    web.client("goals", { access: "steer" });
+
+    /** Whether Pi may take another round toward the goal: not past a spend limit. When not, the session is told why. */
+    const mayContinue = (id: ConversationId): boolean => {
+        const why = host.heldBack(id);
+
+        if (why !== undefined) {
+            host.notice("warning", `The check still fails, but ${why}, so Pi stopped.`, id);
+        }
+
+        return why === undefined;
+    };
+
     return defineExtension({
-        name: GOALS_EXTENSION,
+        name: "pocket-goals",
         sections: [
             section("goal", async (input, context) => {
                 const goal = (await input.read.snapshot(GoalDoc, input.conversationId, context))
                     ?.goal;
 
-                if (goal?.status !== "working" || !host.canSteer?.(input.conversationId, goal.by)) {
+                if (goal?.status !== "working" || !host.canSteer(input.conversationId, goal.by)) {
                     return undefined;
                 }
 
@@ -60,13 +81,18 @@ export default function createGoals(host: PocketHost) {
                             await api.memo<boolean>(STARTED_MEMO, true, context);
                         }
 
-                        if (!host.canSteer?.(api.conversationId, goal.by)) {
+                        if (!host.canSteer(api.conversationId, goal.by)) {
                             return undefined;
                         }
 
                         const ran = started
                             ? CUT_OFF
-                            : await host.goals.run(api.conversationId, goal.command, context);
+                            : await host.goals.run(api, goal.command, context);
+
+                        // Someone changed or dropped the goal meanwhile: the next answer is checked by what it is then.
+                        if (ran === undefined) {
+                            return undefined;
+                        }
 
                         check = await api.memo<StoredCheck>(
                             CHECK_MEMO,
@@ -75,17 +101,12 @@ export default function createGoals(host: PocketHost) {
                         );
                     }
 
-                    const now = await host.goals.record(
-                        api.conversationId,
-                        api.taskId,
-                        check.command,
-                        check,
-                    );
+                    const now = await host.goals.record(api, check.command, check, context);
 
                     if (
                         now?.status !== "working" ||
-                        !host.canSteer?.(api.conversationId, goal.by) ||
-                        !host.goals.mayContinue(api.conversationId)
+                        !host.canSteer(api.conversationId, goal.by) ||
+                        !mayContinue(api.conversationId)
                     ) {
                         return undefined;
                     }

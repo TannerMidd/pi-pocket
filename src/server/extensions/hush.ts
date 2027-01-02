@@ -10,8 +10,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { ExtensionWeb, PocketHost } from "../host.ts";
-import { ONNX_RUNTIME_NODE_VERSION, onnxPlatformUnsupportedReason } from "../onnx-runtime.ts";
+import type { Host, Web, WebRequest } from "pi-pocket";
 import {
     buildModelStatus,
     createJsonLineEngine,
@@ -19,10 +18,13 @@ import {
     downloadModelBundle,
     hasOnnxRuntime,
     INSTALL_TIMEOUT_MS,
-    installOnnxRuntime,
     readInstalledVersion,
     readModelManifest,
-} from "./local-models/local-model.ts";
+} from "pi-pocket/api/local-models";
+import {
+    ONNX_RUNTIME_NODE_VERSION,
+    onnxPlatformUnsupportedReason,
+} from "pi-pocket/api/onnx-runtime";
 
 type TierId = "lite" | "accurate" | "multilingual";
 
@@ -137,7 +139,7 @@ const MAX_PCM = 4 * Math.ceil((16_000 * 2 * 4) / 3);
 type Heard = { final: string[]; partial: string };
 type Pending = { resolve: (answer: Heard) => void; reject: (error: Error) => void };
 
-export default function createHush(host: PocketHost, web?: ExtensionWeb) {
+export default function createHush(host: Host, web?: Web) {
     if (web === undefined || typeof host.dataDir !== "string") {
         return;
     }
@@ -218,7 +220,8 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
 
     const changed = () => web.send("status", status());
 
-    function setup(): Promise<void> {
+    /** `request` is the owner's tap on Set up: only that installs a runtime. Without one, a model alone downloads. */
+    function setup(request?: WebRequest): Promise<void> {
         const tier = chosen();
 
         if (installing !== undefined) {
@@ -244,14 +247,13 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             ]);
 
             if (activeRuntime() === undefined) {
+                if (request === undefined) {
+                    throw new Error("the ONNX runtime is missing: tap Set up");
+                }
+
                 step = `Installing onnxruntime-node ${ONNX_RUNTIME_NODE_VERSION}…`;
                 changed();
-                await installOnnxRuntime({
-                    target: ownRuntime,
-                    feature: "Hush",
-                    packageName: "pocket-hush-runtime",
-                    signal,
-                });
+                await host.installOnnxRuntime(request, { name: "hush", feature: "Hush", signal });
             }
 
             if (!modelInstalled(tier) || isUpdateAvailable(tier)) {
@@ -498,6 +500,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
         if (
             TIER_IDS.some((id) => modelInstalled(id)) &&
             !modelInstalled(tier) &&
+            activeRuntime() !== undefined &&
             unsupported === undefined
         ) {
             void setup();
@@ -511,12 +514,12 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
 
     web.route("GET", "status", () => status(), { access: "steer" });
 
-    web.route("POST", "setup", () => {
+    web.route("POST", "setup", (request) => {
         if (status().state === "unavailable") {
             throw web.error(400, status().detail);
         }
 
-        void setup();
+        void setup(request);
 
         return status();
     });

@@ -23,6 +23,7 @@ import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ClassifierAnswer } from "@earendil-works/pi-ai";
+import { LOCAL_CLASSIFIER_SPEC } from "./api/local-classifier.ts";
 import type { ClassifyRequest } from "./classify.ts";
 import { APP_ROOT } from "./config.ts";
 import { describe } from "./errors.ts";
@@ -48,7 +49,7 @@ import {
 import { compareReleases } from "./versions.ts";
 
 /** The classifier spec owners pick in Menu → Providers when Pulse Nano is installed. */
-export const LOCAL_CLASSIFIER_SPEC = "local/pulse-nano";
+export { LOCAL_CLASSIFIER_SPEC };
 
 /** Default release base URL hosting `manifest.json` and the verified bundle files. */
 export const DEFAULT_PULSE_NANO_URL =

@@ -1,0 +1,12 @@
+{
+    "title": "Relay",
+    "order": 220,
+    "default": "off",
+    "tools": ["relay_reply", "relay_fetch"],
+    "library": {
+        "group": "Communication",
+        "icon": "send",
+        "line": "Connect conversations to chat services.",
+        "order": 90
+    }
+}

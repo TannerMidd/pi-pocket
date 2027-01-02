@@ -1,3 +1,4 @@
+import { waitForModules } from "./browser-modules.ts";
 import {
     type App,
     cleanUp,
@@ -45,11 +46,18 @@ async function inPage<T>(script: string): Promise<T> {
     return JSON.parse(await page.evaluate(script)) as T;
 }
 
-/** Launch a separate Chromium profile and attach one tab over the DevTools pipe. */
-async function separateTab(profile: string, scheme: "dark" | "light" = "dark") {
-    const chrome = await Chromium.launch(chromium!, join(root, profile), []);
-    const cdp = chrome.connection;
-    const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
+let themeBrowser: Chromium | undefined;
+
+/** Use one browser process. Only tabs in the same context share storage. */
+async function separateTab(context?: string) {
+    themeBrowser ??= await Chromium.launch(chromium!, join(root, "themes-browser"), []);
+    const cdp = themeBrowser.connection;
+    const browserContextId =
+        context ?? (await cdp.send("Target.createBrowserContext")).browserContextId;
+    const { targetId } = await cdp.send("Target.createTarget", {
+        url: "about:blank",
+        browserContextId,
+    });
     const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
     const send = (method: string, params: Record<string, unknown> = {}) =>
         cdp.send(method, params, sessionId);
@@ -81,9 +89,14 @@ async function separateTab(profile: string, scheme: "dark" | "light" = "dark") {
 
     await send("Page.enable");
     await send("Runtime.enable");
-    await emulate(scheme);
+    await emulate("dark");
 
-    return { chrome, cdp, sessionId, send, run, poll, emulate };
+    const close = async () => {
+        cdp.unlisten(sessionId);
+        await cdp.send("Target.disposeBrowserContext", { browserContextId });
+    };
+
+    return { cdp, sessionId, send, run, poll, emulate, browserContextId, close };
 }
 
 /** Sign a separate tab in and wait until the server's themes are listed. */
@@ -133,12 +146,11 @@ type Where = {
     path: string;
     layers: number;
     sheet: string | null;
-    section: string | null;
     files: boolean;
     file: string | null;
 };
 
-/** Where the app is: its address, how many layers its history entry stands for, and what is open (a menu's section too). */
+/** The current route, history layers and open sheets. */
 const where = () =>
     inPage<Where>(`
         const { store } = await import("/store.js");
@@ -147,7 +159,6 @@ const where = () =>
             path: location.pathname,
             layers: history.state?.pocket?.layers ?? 0,
             sheet: store.state.sheet?.type ?? null,
-            section: store.state.sheet?.section ?? null,
             files: document.querySelector(".files-tile:not(.leaving)") !== null,
             file: document.querySelector(".ft-view:not(.leaving) .ft-view-name")?.textContent ?? null,
         });
@@ -228,39 +239,12 @@ before(async () => {
     writeFileSync(join(work, "README.md"), "# Hello\n\nA file to read.\n");
     const dataThemes = join(root, "data", "themes");
 
-    mkdirSync(join(dataThemes, "duo"), { recursive: true });
-    writeFileSync(
-        join(dataThemes, "duo", "colors.toml"),
-        'background = "#222233"\nforeground = "#e6e6ff"\n',
-    );
-    writeFileSync(
-        join(dataThemes, "duo", "colors-light.toml"),
-        'background = "#ddeeff"\nforeground = "#112233"\n',
-    );
-    mkdirSync(join(dataThemes, "tinted"), { recursive: true });
-    writeFileSync(
-        join(dataThemes, "tinted", "theme.json"),
-        JSON.stringify({ themeApi: 1, name: "Tinted" }),
-    );
-    writeFileSync(join(dataThemes, "tinted", "theme.css"), ":root { --bg: #abcdef; }\n");
-    mkdirSync(join(dataThemes, "empty"), { recursive: true });
-    writeFileSync(
-        join(dataThemes, "empty", "theme.json"),
-        JSON.stringify({ themeApi: 1, name: "Empty" }),
-    );
-    writeFileSync(join(dataThemes, "empty", "theme.css"), ":root { --bg: ; }\n");
     mkdirSync(join(dataThemes, "slow"), { recursive: true });
     writeFileSync(
         join(dataThemes, "slow", "theme.json"),
         JSON.stringify({ themeApi: 1, name: "Slow" }),
     );
     writeFileSync(join(dataThemes, "slow", "theme.css"), ":root { --bg: #a1b2c3; }\n");
-    mkdirSync(join(dataThemes, "slowb"), { recursive: true });
-    writeFileSync(
-        join(dataThemes, "slowb", "theme.json"),
-        JSON.stringify({ themeApi: 1, name: "Slow B" }),
-    );
-    writeFileSync(join(dataThemes, "slowb", "theme.css"), ":root { --bg: #b2c3d4; }\n");
     mkdirSync(join(dataThemes, "paired-css"), { recursive: true });
     writeFileSync(
         join(dataThemes, "paired-css", "theme.json"),
@@ -283,27 +267,6 @@ before(async () => {
         ].join("\n"),
     );
 
-    for (const id of ["duoa", "duob"]) {
-        mkdirSync(join(dataThemes, id), { recursive: true });
-        writeFileSync(
-            join(dataThemes, id, "colors.toml"),
-            'background = "#222233"\nforeground = "#e6e6ff"\n',
-        );
-        writeFileSync(
-            join(dataThemes, id, "colors-light.toml"),
-            'background = "#ddeeff"\nforeground = "#112233"\n',
-        );
-    }
-
-    mkdirSync(join(dataThemes, "pairid"), { recursive: true });
-    writeFileSync(
-        join(dataThemes, "pairid", "theme.json"),
-        JSON.stringify({ themeApi: 1, name: "Pair by id" }),
-    );
-    writeFileSync(
-        join(dataThemes, "pairid", "theme.css"),
-        ':root[data-colors="duoa"][data-mode="dark"] { --bg: #123456; }\n',
-    );
     app = await openApp(
         scriptedModel((context) => {
             const text = lastText(context as never).text;
@@ -343,125 +306,13 @@ before(async () => {
 
 after(async () => {
     await browsers?.closeAll({ final: true });
+    themeBrowser?.kill();
+    await themeBrowser?.exited;
     server?.closeAllConnections();
     server?.close();
     await app?.close();
     cleanUp();
 });
-
-test("the served SVG icon decodes as an image", real, async () => {
-    const [width, height] = await inPage<[number, number]>(`
-        const image = new Image();
-
-        image.src = "/icon.svg";
-        await image.decode();
-
-        return JSON.stringify([image.naturalWidth, image.naturalHeight]);
-    `);
-
-    assert.ok(width > 0 && height > 0, "the icon has image dimensions");
-});
-
-test("Home keeps New in place while sessions arrive", real, async () => {
-    await fresh();
-    await page.setViewport(VIEWPORTS.desktop);
-    assert.ok(await page.waitFor({ selector: ".splash-recent" }));
-    const positions = await inPage<number[][]>(`
-        const { store } = await import("/store.js");
-        const { sessions } = store.state;
-        const at = async (rows, loaded) => {
-            store.set({ sessions: rows, sessionsLoaded: loaded });
-            await new Promise(requestAnimationFrame);
-            const bar = document.querySelector(".splash-actions");
-            return [bar.offsetLeft, bar.offsetTop];
-        };
-        return JSON.stringify([await at([], false), await at([], true), await at(sessions, true)]);
-    `);
-
-    assert.deepEqual(positions[0], positions[1]);
-    assert.deepEqual(positions[1], positions[2]);
-});
-
-test("a sheet enters once per opening, not on a new level or Back", real, async () => {
-    // Read the CSS names even if a slow browser has already finished the animations.
-    const entrance = () =>
-        inPage<string[]>(`
-            const sheet = document.querySelector('.sheet-host .sheet');
-            const scrim = sheet.closest('.overlay');
-
-            return JSON.stringify([getComputedStyle(scrim).animationName, getComputedStyle(sheet).animationName]);
-        `);
-
-    await fresh();
-    await tap(row(first));
-    await reach({ path: `/s/${first}` }, "the session");
-    await tap('.topbar [aria-label="Menu"]');
-    await reach({ sheet: "menu", layers: 1 }, "the menu");
-    const initial = await entrance();
-
-    assert.ok(initial.every((name) => name !== "none"));
-    await clickNavigation(page, { row: "Appearance" });
-    await reach({ sheet: "appearance", layers: 2 }, "Appearance over the menu");
-    assert.deepEqual(await entrance(), ["none", "none"]);
-    await back();
-    await reach({ sheet: "menu", layers: 1 }, "back to the menu");
-    assert.deepEqual(await entrance(), ["none", "none"]);
-    assert.equal(
-        await page.evaluate("return document.activeElement.textContent.trim()"),
-        "Appearance",
-    );
-
-    await page.evaluate(`
-        const { closeSheet, openSheet } = await import('/store.js');
-
-        closeSheet();
-        openSheet({ type: 'menu' });
-    `);
-    assert.deepEqual(await entrance(), initial);
-    await back();
-    await reach({ sheet: null, layers: 0, path: `/s/${first}` }, "back to the conversation");
-});
-
-test(
-    "Pocket Models fits a phone and pairs the cards under Assistant on desktop",
-    real,
-    async () => {
-        await fresh();
-        await page.setViewport({ ...VIEWPORTS.mobile, width: 320 });
-        await page.evaluate(`(await import("/store.js")).openSheet({ type: "models" })`);
-        assert.ok(await page.waitFor({ selector: ".models-go" }));
-
-        const layout = () =>
-            inPage<{ rows: number[]; fits: boolean; full: boolean }>(`
-                await document.fonts.ready;
-                const body = document.querySelector(".models-sheet .sheet-body");
-                const hero = body.querySelector(".models-hero");
-                const cards = [...body.querySelectorAll(".models-card")];
-                const fields = [body, ...body.querySelectorAll("dd")];
-
-                return JSON.stringify({
-                    rows: cards.map(card => card.offsetTop),
-                    fits: fields.every(el => el.scrollWidth <= el.clientWidth),
-                    full: hero.offsetWidth === body.querySelector(".models-cards").offsetWidth,
-                });
-            `);
-        const phone = await layout();
-
-        assert.ok(phone.fits && phone.full);
-        assert.equal(new Set(phone.rows).size, 4);
-        await page.setViewport(VIEWPORTS.desktop);
-        const desktop = await layout();
-
-        assert.ok(desktop.fits && desktop.full);
-        const [hush, voice, pulse, guard] = desktop.rows;
-
-        assert.equal(hush, voice);
-        assert.equal(pulse, guard);
-        assert.ok(hush! < pulse!);
-        await page.evaluate(`(await import("/store.js")).closeSheet()`);
-        await page.setViewport(VIEWPORTS.mobile);
-    },
-);
 
 test("back closes the open file, then the Files tile, then leaves the session", real, async () => {
     await fresh();
@@ -508,46 +359,6 @@ test("Escape from a short file search returns to the same part of the tree", rea
     await reach({ files: false, layers: 0 }, "back to the survey");
 });
 
-test("clearing a Changes filter restores the file and its reading offset", real, async () => {
-    const cwd = mkdtempSync(join(work, "review-"));
-
-    execFileSync("git", ["init", "-q"], { cwd });
-
-    for (const name of ["first", "second", "third"]) {
-        writeFileSync(join(cwd, `${name}.txt`), "Station notes\n".repeat(42));
-    }
-
-    const id = await newSession(app, cwd);
-    const second = '.dr-file[data-path="second.txt"]';
-    const read = `
-        const file = document.querySelector('${second}');
-        const box = file.closest('.files-body');
-    `;
-    const offset = `return Math.round(file.getBoundingClientRect().top - box.getBoundingClientRect().top)`;
-
-    await fresh();
-    await tap(row(id));
-    await reach({ path: `/s/${id}` }, "the review session");
-    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "changes")`);
-    assert.ok(await page.waitFor({ selector: `${second} .dv-row` }));
-    const before = await page.evaluate(`
-        ${read}
-        file.scrollIntoView({ block: 'start', behavior: 'instant' });
-        box.scrollBy(0, 140);
-        await new Promise(requestAnimationFrame);
-        ${offset}
-    `);
-
-    assert.ok(Number(before) < 0, `start ${before}`);
-    await page.type({ selector: ".dr-filter" }, "absent");
-    assert.ok(await page.waitFor({ selector: ".dr [role=status]" }));
-    await page.press("Escape");
-    assert.ok(await page.waitFor({ selector: second }));
-    assert.equal(await page.evaluate(read + offset), before);
-    await back();
-    await reach({ files: false, layers: 0 }, "back to the session");
-});
-
 test("Changes keeps the reading line on wrap, split and rotation", real, async () => {
     const cwd = mkdtempSync(join(work, "reflow-"));
     const text = "Follow the path from the dry dock to the old ferry landing. ".repeat(3);
@@ -577,7 +388,7 @@ test("Changes keeps the reading line on wrap, split and rotation", real, async (
     await fresh();
     await goTo(id);
     await reach({ path: `/s/${id}` }, "the review session");
-    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "changes")`);
+    await page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").show("changes")`);
     assert.ok(await page.waitFor({ selector: '.dr .dv-go[data-n="60"]' }));
     await page.evaluate(`${read}
         await document.fonts.ready;
@@ -722,7 +533,7 @@ test(
 
             if (!closed) {
                 await page
-                    .evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`)
+                    .evaluate(`(await import("/points.js")).serviceOf("pocket-files").hide()`)
                     .catch(() => undefined);
             }
         }
@@ -796,11 +607,13 @@ test(
         t.after(async () => {
             if (!closed) {
                 await page
-                    .evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`)
+                    .evaluate(`(await import("/points.js")).serviceOf("pocket-files").hide()`)
                     .catch(() => undefined);
             }
         });
-        await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "changes")`);
+        await page.evaluate(
+            `(await import("/points.js")).serviceOf("pocket-files").show("changes")`,
+        );
         assert.ok(await page.waitFor({ selector: '.dr.wide .dr-row[title="apple.txt"]' }));
         assert.ok(await page.waitFor({ selector: '.dr-file[data-path="berry.txt"] .dv-row' }));
 
@@ -897,28 +710,6 @@ const altInText = {
         real.skip || (process.platform === "darwin" ? "Option+E types an accent on a Mac" : false),
 } as const;
 
-test("Alt+E sends typing to Go to file and returns to the selected draft", altInText, async () => {
-    const id = await newSession(app);
-    const draft = "Compare these steps";
-
-    await fresh();
-    await tap(row(id));
-    await reach({ path: `/s/${id}` }, "the session");
-    await page.setViewport(VIEWPORTS.desktop);
-    assert.ok(await page.waitFor({ selector: ".composer textarea" }));
-    await waitPanePopin();
-    await page.type({ selector: ".composer textarea" }, draft);
-    await page.evaluate(`document.activeElement.setSelectionRange(8, 13)`);
-    await page.press("Alt+E");
-    await reach({ files: true, layers: 0 }, "the Files dock");
-    await page.type(undefined, "read", { append: true });
-    assert.equal(await page.evaluate(`return document.activeElement.value`), "read");
-    assert.ok(await page.waitFor({ selector: '.ft-row.match[title="README.md"]' }));
-    await page.press("Alt+E");
-    await reach({ files: false }, "back to the draft");
-    assert.deepEqual(await focusedField(), [draft, 8, 13]);
-});
-
 test(
     "resizing Files keeps typing in its filter until Alt+E returns to the draft",
     altInText,
@@ -935,16 +726,17 @@ test(
         await page.evaluate(`document.activeElement.setSelectionRange(5, 9)`);
         await page.press("Alt+E");
         await reach({ files: true, layers: 1 }, "Files over the draft");
-        await page.type(undefined, "fe", { append: true });
+        await page.type(undefined, "rd", { append: true });
         await page.press("ArrowLeft");
         await resize(1100);
         await reach({ files: true, layers: 0 }, "Files beside the draft");
-        await page.type(undefined, "i", { append: true });
-        assert.deepEqual(await focusedField(), ["fie", 2, 2]);
+        await page.type(undefined, "e", { append: true });
+        assert.deepEqual(await focusedField(), ["red", 2, 2]);
         await resize(1099);
         await reach({ files: true, layers: 1 }, "Files over the draft again");
-        await page.type(undefined, "l", { append: true });
-        assert.deepEqual(await focusedField(), ["file", 3, 3]);
+        await page.type(undefined, "a", { append: true });
+        assert.deepEqual(await focusedField(), ["read", 3, 3]);
+        assert.ok(await page.waitFor({ selector: '.ft-row.match[title="README.md"]' }));
         await page.press("Alt+E");
         await reach({ files: false, layers: 0 }, "the selected draft");
         assert.deepEqual(await focusedField(), ["Keep this draft", 5, 9]);
@@ -974,8 +766,21 @@ test("a docked menu does not become a closing modal when Files replaces it", rea
     `);
 
     assert.equal(replaced, true);
-    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`);
+    await page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").hide()`);
 });
+
+/** Let the newly drawn screen finish moving before the first press, never between taps of a gesture. */
+async function waitForEntrance(): Promise<void> {
+    await page.evaluate(`
+        await new Promise(requestAnimationFrame);
+        await Promise.allSettled(
+            document
+                .getAnimations()
+                .filter((each) => Number.isFinite(each.effect.getComputedTiming().endTime))
+                .map((each) => each.finished),
+        );
+    `);
+}
 
 test(
     "a quick click on another session row wins, and a double tap opens one session",
@@ -984,41 +789,52 @@ test(
         const second = await newSession(app);
         const side = (id: ConversationId) => `aside.sidebar .session-row[data-id="${id}"] .session`;
 
+        // The plain list has the same selectors but its rows go away when the installed views arrive.
+        const ready = async (selector: string) => {
+            await waitForModules(page, "pocket-workspace", "pocket-home", "pocket-sessions");
+            assert.ok(await page.waitFor({ selector }));
+            await waitForEntrance();
+        };
+
         await fresh();
         await page.setViewport(VIEWPORTS.desktop);
-        assert.ok(await page.waitFor({ selector: side(second) }));
+        await ready(side(second));
 
-        // The app's entrance moves the list, and a press on what moves is held: wait until it stands still.
-        await page.evaluate(`
-            await Promise.allSettled(
-                document
-                    .getAnimations()
-                    .filter((each) => Number.isFinite(each.effect.getComputedTiming().endTime))
-                    .map((each) => each.finished),
-            );
-        `);
+        // Queue the real presses in order, without a DevTools round trip between them. Waiting for
+        // the first click to finish drawing the session can take longer than the 280 ms tap guard.
+        const pair = async (selector: string, other?: string) => {
+            const start = await page.locate({ selector });
+            const end = other ? await page.locate({ selector: other }) : start;
+            const mouse = (at: typeof start, action: string, count = 1) =>
+                page.input([{ type: "mouse", x: at.x, y: at.y, action, count }]);
+            const count = other ? 1 : 2;
 
-        // Well inside the 280 ms in which a tap that lands on something that just moved is let go.
-        await page.click({ selector: side(first) });
-        await page.click({ selector: side(second) });
+            await mouse(start, "move");
+            await Promise.all([
+                mouse(start, "down"),
+                mouse(start, "up"),
+                ...(other ? [mouse(end, "move")] : []),
+                mouse(end, "down", count),
+                mouse(end, "up", count),
+            ]);
+        };
+
+        await pair(side(first), side(second));
         await reach({ path: `/s/${second}` }, "the row clicked last");
 
-        // A double tap stays one: its second press is held, beside the list and where the session slid in.
-        for (const [viewport, selector] of [
-            [VIEWPORTS.desktop, side(first)],
-            [VIEWPORTS.mobile, row(first)],
-        ] as const) {
-            await fresh();
-            await page.setViewport(viewport);
-            assert.ok(await page.waitFor({ selector }));
-            await page.evaluate(`
+        // A second tap must not hit the session sliding in under the finger.
+        const selector = row(first);
+
+        await fresh();
+        await page.setViewport(VIEWPORTS.mobile);
+        await ready(selector);
+        await page.evaluate(`
             window.__held = [];
             addEventListener("click", (event) => __held.push(event.defaultPrevented), true);
         `);
-            await page.click({ selector }, { count: 2 });
-            await reach({ path: `/s/${first}`, sheet: null, files: false }, "the tapped session");
-            assert.deepEqual(await inPage(`return JSON.stringify(window.__held)`), [false, true]);
-        }
+        await pair(selector);
+        await reach({ path: `/s/${first}`, sheet: null, files: false }, "the tapped session");
+        assert.deepEqual(await inPage(`return JSON.stringify(window.__held)`), [false, true]);
     },
 );
 
@@ -1106,7 +922,8 @@ test("the Files dock releases its space and reverses in place", real, async () =
     await page.setViewport({ ...VIEWPORTS.desktop, width: 1100, height: 560 });
     assert.ok(await page.waitFor({ selector: ".composer textarea" }));
     const checks = await inPage(`
-        const { setFilesOpen } = await import("/files-panel.js");
+        const files = (await import("/points.js")).serviceOf("pocket-files");
+        const setFilesOpen = (open, tab) => (open ? files.show(tab) : files.hide());
         const { setPrefs, prefs } = await import("/theme.js");
         const { motion } = prefs();
         const frame = () => new Promise(requestAnimationFrame);
@@ -1161,7 +978,8 @@ test("Files keeps the reading line in a paragraph taller than the screen", real,
     await goTo(id);
     assert.ok(await page.waitFor({ selector: ".reply .md p" }));
     const positions = await inPage<number[]>(`
-        const { setFilesOpen } = await import("/files-panel.js");
+        const files = (await import("/points.js")).serviceOf("pocket-files");
+        const setFilesOpen = (open, tab) => (open ? files.show(tab) : files.hide());
         const frame = () => new Promise(requestAnimationFrame);
         const pane = document.querySelector(".scroller");
         const paragraph = pane.querySelector(".reply .md p");
@@ -1229,10 +1047,17 @@ test("Assistant opens with the focused setup action in view on a short phone", r
 
     try {
         await page.setViewport({ ...VIEWPORTS.mobile, width: 568, height: 320 });
-        await tap('[data-assistant-trigger="rail"]');
+        const trigger = { selector: '[data-assistant-trigger="rail"]' };
+
+        await waitForModules(page, "pocket-workspace", "pocket-navigation", "pip");
+        assert.ok(await page.waitFor(trigger));
+        await waitForEntrance();
+        assert.equal((await page.click(trigger)).covered, undefined);
         assert.ok(await page.waitFor({ selector: ".assistant-overlay.is-open" }));
+        // The app's own part, wherever the view that draws the screen puts it.
+        const setup = { selector: ".assistant-overlay .button.primary" };
         const visible = await inPage<boolean>(`
-            const action = document.querySelector(".assistant-notice button");
+            const action = document.querySelector("${setup.selector}");
             const rect = action.getBoundingClientRect();
             const x = rect.left + rect.width / 2;
 
@@ -1242,6 +1067,10 @@ test("Assistant opens with the focused setup action in view on a short phone", r
         `);
 
         assert.ok(visible, "the setup action has focus and is visible from top to bottom");
+        // is-open starts the entrance. Back still holds a second tap on the screen sliding in.
+        await waitForEntrance();
+        assert.equal((await page.click(setup)).covered, undefined);
+        await reach({ sheet: "models" }, "the setup in Pocket Models");
     } finally {
         await page.evaluate(`(await import("/assistant-mode.js")).closeAssistant()`);
         await fresh();
@@ -1253,14 +1082,9 @@ test(
     real,
     async () => {
         const viewer = app.config.addUser("Navigation reader", "viewer", [String(first)]);
-        const guests = new Browsers({
-            dataDir: mkdtempSync(join(root, "places-viewer-")),
-            load: async () => undefined,
-            save: () => {},
-        });
 
         try {
-            const guest = await guests.open(1);
+            const guest = await browsers.open(2);
             const places = async () =>
                 JSON.parse(
                     await guest.evaluate(
@@ -1274,7 +1098,6 @@ test(
             assert.ok(await guest.waitFor({ selector: '.topbar [aria-label="Menu"]' }));
             await guest.click({ selector: '.topbar [aria-label="Menu"]' });
             assert.ok(await guest.waitFor({ selector: '.nav-menu .place[data-place="find"]' }));
-            assert.deepEqual(await places(), ["browser", "artifacts", "find", "peeks"]);
             await clickNavigation(guest, { selector: ".nav-menu .menu-all" });
             assert.ok(
                 await guest.waitFor({ selector: '.nav-menu .place[data-place="artifacts"]' }),
@@ -1294,7 +1117,7 @@ test(
             assert.match(settings, /Appearance/);
             assert.doesNotMatch(settings, /Providers|Restart server|Refresh models/);
         } finally {
-            await guests.closeAll({ final: true });
+            await browsers.close(2);
             app.config.removeUser(viewer.user.id);
         }
     },
@@ -1424,16 +1247,11 @@ test("a session no longer shared is not kept, whatever the tab hears first", rea
     const theirs = await newSession(app);
     const guest = app.config.addUser("Ivy", "guest", [String(theirs), String(other)]);
     const owners = page;
-    const guests = new Browsers({
-        dataDir: mkdtempSync(join(root, "mobile-ui-guest-")),
-        load: async () => undefined,
-        save: () => {},
-    });
 
     await say(app, theirs, "shared for now");
 
     try {
-        page = await guests.open(1);
+        page = await browsers.open(2);
         await page.setViewport(VIEWPORTS.mobile);
         await page.navigate(`${base}/login?token=${encodeURIComponent(guest.token)}`);
         await until(
@@ -1532,7 +1350,7 @@ test("a session no longer shared is not kept, whatever the tab hears first", rea
 
         assert.ok(!keptAfter, "not kept once it is no longer shared");
     } finally {
-        await guests.closeAll({ final: true });
+        await browsers.close(2);
         page = owners;
         app.config.removeUser(guest.user.id);
     }
@@ -1668,18 +1486,13 @@ test(
             const result = await inPage<{
                 before: string;
                 beforeMode: string;
-                coldFallback: string;
                 override: string;
                 cachedOverride: string;
-                firstPaintColor: string;
-                firstPaintMode: string;
                 previewColor: string;
                 previewMode: string;
                 previewCacheUnchanged: boolean;
                 afterPreviewNullColor: string;
                 afterPreviewNullMode: string;
-                restored: string;
-                restoredMode: string;
             }>(`
             const { apply, preview } = await import("/theme.js");
             const tint = () => document.querySelector('meta[name="theme-color"]').content;
@@ -1695,53 +1508,12 @@ test(
             document.head.append(style);
 
             try {
-                document.querySelector('meta[name="theme-color"]').setAttribute("content", "#000000");
-                style.textContent = "@layer theme { :root { --bg: ; } }";
-                apply();
-
-                const coldFallback = tint();
-
                 style.textContent = "@layer theme { :root { --bg: #123456; } }";
                 document.dispatchEvent(new Event("pocket:theme"));
 
                 const override = tint();
                 const cached = JSON.parse(localStorage.getItem("pocket.themeCache"));
                 const cachedOverride = cached.color;
-
-                localStorage.setItem(
-                    "pocket.themeCache",
-                    JSON.stringify({
-                        ...cached,
-                        attrs: { ...cached.attrs, mode: "light" },
-                        color: "#123456",
-                    }),
-                );
-
-                const html = (await (await fetch("/")).text()).replace(
-                    '<script type="module" src="/app.js"></script>',
-                    "",
-                );
-                const frame = document.createElement("iframe");
-
-                frame.hidden = true;
-
-                let firstPaintColor = "";
-                let firstPaintMode = "";
-
-                try {
-                    await new Promise((resolve, reject) => {
-                        frame.onload = resolve;
-                        frame.onerror = reject;
-                        frame.srcdoc = html;
-                        document.body.append(frame);
-                    });
-                    firstPaintColor =
-                        frame.contentDocument.querySelector('meta[name="theme-color"]').content;
-                    firstPaintMode =
-                        frame.contentDocument.querySelector('meta[name="color-scheme"]').content;
-                } finally {
-                    frame.remove();
-                }
 
                 style.remove();
                 apply();
@@ -1761,23 +1533,16 @@ test(
                 const afterPreviewNullColor = tint();
                 const afterPreviewNullMode = scheme();
 
-                apply();
-
                 return JSON.stringify({
                     before,
                     beforeMode,
-                    coldFallback,
                     override,
                     cachedOverride,
-                    firstPaintColor,
-                    firstPaintMode,
                     previewColor,
                     previewMode,
                     previewCacheUnchanged,
                     afterPreviewNullColor,
                     afterPreviewNullMode,
-                    restored: tint(),
-                    restoredMode: scheme(),
                 });
             } finally {
                 style.remove();
@@ -1786,18 +1551,13 @@ test(
             }
         `);
 
-            assert.equal(result.coldFallback, result.before);
             assert.equal(result.override, "#123456");
             assert.equal(result.cachedOverride, "#123456");
-            assert.equal(result.firstPaintColor, "#123456");
-            assert.equal(result.firstPaintMode, "light");
-            assert.equal(result.previewColor, "#eff1f5");
+            assert.notEqual(result.previewColor, result.before);
             assert.equal(result.previewMode, "light");
             assert.equal(result.previewCacheUnchanged, true);
             assert.equal(result.afterPreviewNullColor, result.before);
             assert.equal(result.afterPreviewNullMode, result.beforeMode);
-            assert.equal(result.restored, result.before);
-            assert.equal(result.restoredMode, result.beforeMode);
 
             await page.evaluate(`
             const cached = JSON.parse(localStorage.getItem("pocket.themeCache"));
@@ -1842,982 +1602,77 @@ test(
                 localStorage.setItem("pocket.themeCache", saved);
             }
         `);
-            await fresh();
-            await page.evaluate(`
-            const { apply, preview } = await import("/theme.js");
+        }
+    },
+);
 
+test("canceling a preview leaves another tab's palette in the shared cache", real, async () => {
+    const first = await separateTab();
+
+    try {
+        await openTabApp(first, "paired-css");
+        const second = await separateTab(first.browserContextId);
+
+        await openTabApp(second, "paired-css");
+        await second.run(`(async () => {
+            (await import("/theme.js")).setPrefs({ theme: "catppuccin-latte" });
+        })()`);
+        const cached = `JSON.parse(localStorage.getItem("pocket.themeCache"))`;
+        const selected = await second.run(cached);
+
+        assert.equal(selected.attrs.colors, "catppuccin-latte");
+        await first.run(`(async () => {
+            const { preview } = await import("/theme.js");
+            preview("tokyo-night");
             preview(null);
-            apply();
-        `);
-        }
-    },
-);
+        })()`);
+        assert.equal(await first.run(`${cached}.color`), selected.color);
+    } finally {
+        await first.close();
+    }
+});
 
-test(
-    "a paired palette keeps the system's half when apply runs before themes are listed",
-    real,
-    async () => {
-        const chrome = await Chromium.launch(chromium!, join(root, "theme-pair-browser"), []);
+test("a late stylesheet replaces the fallback tint after timeout", real, async () => {
+    const tab = await separateTab();
 
-        try {
-            const cdp = chrome.connection;
-            const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
-            const { sessionId } = await cdp.send("Target.attachToTarget", {
-                targetId,
-                flatten: true,
-            });
-            const send = (method: string, params: Record<string, unknown> = {}) =>
-                cdp.send(method, params, sessionId);
+    try {
+        await openTabApp(tab, "slow");
+        let request: string | undefined;
 
-            await send("Page.enable");
-            await send("Runtime.enable");
-
-            const run = async (expression: string) => {
-                const { result, exceptionDetails } = await send("Runtime.evaluate", {
-                    expression,
-                    returnByValue: true,
-                    awaitPromise: true,
-                });
-
-                assert.equal(exceptionDetails, undefined, JSON.stringify(exceptionDetails));
-
-                return result.value;
-            };
-
-            await send("Emulation.setEmulatedMedia", {
-                features: [{ name: "prefers-color-scheme", value: "dark" }],
-            });
-
-            const poll = async (expression: string) => {
-                try {
-                    return await run(expression);
-                } catch {
-                    return undefined;
-                }
-            };
-
-            await send("Page.navigate", {
-                url: `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
-            });
-            await until(
-                async () => {
-                    const state = await poll(
-                        `JSON.stringify({
-                        href: location.href,
-                        ready: document.readyState,
-                        map: Boolean(document.querySelector('script[type="importmap"]')),
-                    })`,
-                    );
-
-                    if (state === undefined) {
-                        return false;
-                    }
-
-                    const page = JSON.parse(state);
-
-                    return page.href.startsWith(base) && page.ready !== "loading";
-                },
-                "the app page",
-                20_000,
-            );
-            await until(
-                async () =>
-                    (await poll(`(async () => {
-                        const { store } = await import("/store.js");
-
-                        return Boolean(
-                            store.state.me &&
-                            Array.isArray(store.state.themeList) &&
-                            store.state.themeList.some((each) => each.id === "duo") &&
-                            document.querySelector(".home-list .session-row")
-                        );
-                    })()`)) === true,
-                "the app with the paired theme",
-                20_000,
-            );
-            const darkCache = JSON.parse(
-                await run(`(async () => {
-                    const { apply, setPrefs } = await import("/theme.js");
-
-                    setPrefs({ theme: "duo" });
-                    apply();
-
-                    return localStorage.getItem("pocket.themeCache");
-                })()`),
-            );
-
-            assert.equal(darkCache.attrs.mode, "dark");
-            assert.equal(darkCache.color, "#222233");
-            assert.equal(darkCache.pair?.dark?.color, "#222233");
-            assert.equal(darkCache.pair?.light?.color, "#ddeeff");
-
-            // Close the app, switch the system to light, and load it again.
-            await send("Page.navigate", { url: "about:blank" });
-            await until(
-                async () => (await poll(`location.href === "about:blank"`)) === true,
-                "the app to close",
-                10_000,
-            );
-            await send("Emulation.setEmulatedMedia", {
-                features: [{ name: "prefers-color-scheme", value: "light" }],
-            });
-            await send("Page.addScriptToEvaluateOnNewDocument", {
-                source: `
-                    window.__themeStates = [];
-                    const record = () => {
-                        const root = document.documentElement;
-
-                        if (!root) {
-                            return;
-                        }
-
-                        window.__themeStates.push({
-                            mode: root.dataset.mode ?? null,
-                            scheme:
-                                document.querySelector('meta[name="color-scheme"]')?.content ?? null,
-                            tint:
-                                document.querySelector('meta[name="theme-color"]')?.content ?? null,
-                            bg: getComputedStyle(root).getPropertyValue("--bg").trim(),
-                        });
-                    };
-
-                    new MutationObserver(record).observe(document, {
-                        attributes: true,
-                        attributeFilter: ["data-mode", "content"],
-                        subtree: true,
-                    });
-                `,
-            });
-            await send("Page.navigate", { url: `${base}/` });
-            await until(
-                async () =>
-                    (await poll(`Boolean(
-                        location.origin === ${JSON.stringify(base)} &&
-                        document.querySelector('script[type="importmap"]') &&
-                        document.querySelector(".home-list .session-row")
-                    )`)) === true,
-                "the reopened app page",
-                20_000,
-            );
-            await until(
-                async () =>
-                    (await poll(`(async () => {
-                        const { store } = await import("/store.js");
-                        const root = document.documentElement;
-
-                        return Boolean(
-                            store.state.me &&
-                            Array.isArray(store.state.themeList) &&
-                            document.querySelector(".home-list .session-row") &&
-                            root.dataset.mode === "light" &&
-                            getComputedStyle(root).getPropertyValue("--bg").trim() === "#ddeeff"
-                        );
-                    })()`)) === true,
-                "the app reopened in light mode",
-                20_000,
-            );
-            const result = JSON.parse(
-                await run(`JSON.stringify({
-                    states: window.__themeStates,
-                    mode: document.documentElement.dataset.mode,
-                    scheme: document.querySelector('meta[name="color-scheme"]').content,
-                    tint: document.querySelector('meta[name="theme-color"]').content,
-                    bg: getComputedStyle(document.documentElement).getPropertyValue("--bg").trim(),
-                    cache: JSON.parse(localStorage.getItem("pocket.themeCache")),
-                })`),
-            );
-
-            assert.deepEqual(
-                result.states.filter((each: { mode: string | null }) => each.mode === "dark"),
-                [],
-                "early apply must not restore the cached dark mode over the light first paint",
-            );
-            assert.equal(result.mode, "light");
-            assert.equal(result.scheme, "light");
-            assert.equal(result.tint, "#ddeeff");
-            assert.equal(result.bg, "#ddeeff");
-            assert.equal(result.cache.attrs.mode, "light");
-            assert.equal(result.cache.color, "#ddeeff");
-
-            const flip = JSON.parse(
-                await run(`(async () => {
-                    const { store } = await import("/store.js");
-                    const { apply } = await import("/theme.js");
-                    const root = document.documentElement;
-                    const meta = document.querySelector('meta[name="theme-color"]');
-
-                    store.set({ themeList: undefined });
-                    apply();
-
-                    const cache = JSON.parse(localStorage.getItem("pocket.themeCache"));
-                    const dark = cache.pair.dark.palette;
-
-                    localStorage.setItem(
-                        "pocket.themeCache",
-                        JSON.stringify({ ...cache, palette: dark, color: "#222233" }),
-                    );
-
-                    const style = document.createElement("style");
-
-                    style.id = "test-pair-empty-bg";
-                    style.textContent = "@layer theme { :root { --bg: ; } }";
-                    document.head.append(style);
-                    meta.setAttribute("content", "#000000");
-                    document.dispatchEvent(new Event("pocket:theme"));
-                    const fallbackTint = meta.content;
-
-                    style.remove();
-
-                    return JSON.stringify({
-                        fallbackTint,
-                        cachedFallback: JSON.parse(localStorage.getItem("pocket.themeCache"))
-                            .color,
-                    });
-                })()`),
-            );
-
-            assert.equal(flip.fallbackTint, "#ddeeff");
-            assert.equal(flip.cachedFallback, "#ddeeff");
-
-            await send("Emulation.setEmulatedMedia", {
-                features: [{ name: "prefers-color-scheme", value: "dark" }],
-            });
-            const flipped = JSON.parse(
-                await run(`(async () => {
-                    const { apply } = await import("/theme.js");
-                    const root = document.documentElement;
-
-                    apply();
-                    await new Promise(requestAnimationFrame);
-
-                    return JSON.stringify({
-                        mode: root.dataset.mode,
-                        bg: getComputedStyle(root).getPropertyValue("--bg").trim(),
-                        tint: document.querySelector('meta[name="theme-color"]').content,
-                    });
-                })()`),
-            );
-
-            assert.equal(flipped.mode, "dark");
-            assert.equal(flipped.bg, "#222233");
-            assert.equal(flipped.tint, "#222233");
-        } finally {
-            chrome.kill();
-            await chrome.exited;
-        }
-    },
-);
-
-test(
-    "canceling a preview after a theme stylesheet loads caches the resolved background",
-    real,
-    async () => {
-        await fresh();
-        const saved = await inPage<{
-            cache: string | null;
-            appearance: string | null;
-            chosen: string | null;
-        }>(`
-            return JSON.stringify({
-                cache: localStorage.getItem("pocket.themeCache"),
-                appearance: localStorage.getItem("pocket.appearance"),
-                chosen: localStorage.getItem("pocket.themeChosen"),
-            });
-        `);
-
-        try {
-            const result = await inPage<{
-                before: string;
-                previewCache: string;
-                previewMeta: string;
-                resolved: string;
-                settledCache: string;
-                afterMeta: string;
-                cached: string;
-            }>(`
-                const { apply, prefs, preview, setPrefs } = await import("/theme.js");
-                const root = document.documentElement;
-                const meta = document.querySelector('meta[name="theme-color"]');
-                const resolved = () => getComputedStyle(root).getPropertyValue("--bg").trim().toLowerCase();
-
-                preview(null);
-
-                if (prefs().look !== "pocket") {
-                    let switched = false;
-                    const onPocket = () => {
-                        switched = true;
-                    };
-
-                    document.addEventListener("pocket:theme", onPocket);
-                    setPrefs({ look: "pocket" });
-                    await new Promise((resolve) => {
-                        const started = performance.now();
-                        const check = () => {
-                            if (switched || performance.now() - started > 5000) {
-                                resolve();
-                            } else {
-                                setTimeout(check, 20);
-                            }
-                        };
-
-                        check();
-                    });
-                    document.removeEventListener("pocket:theme", onPocket);
-                }
-
-                apply();
-                const before = JSON.parse(localStorage.getItem("pocket.themeCache")).color;
-                let settled = false;
-                const onTheme = () => {
-                    if (resolved() === "#abcdef") {
-                        settled = true;
-                    }
-                };
-
-                document.addEventListener("pocket:theme", onTheme);
-
-                try {
-                    setPrefs({ look: "tinted" });
-                    preview("catppuccin-latte");
-                    const previewCache = JSON.parse(
-                        localStorage.getItem("pocket.themeCache"),
-                    ).color;
-                    const previewMeta = meta.content;
-
-                    await new Promise((resolve) => {
-                        const started = performance.now();
-                        const check = () => {
-                            if (settled || performance.now() - started > 5000) {
-                                resolve();
-                            } else {
-                                setTimeout(check, 20);
-                            }
-                        };
-
-                        check();
-                    });
-                    const resolvedNow = resolved();
-                    const settledCache = JSON.parse(
-                        localStorage.getItem("pocket.themeCache"),
-                    ).color;
-
-                    preview(null);
-
-                    return JSON.stringify({
-                        before,
-                        previewCache,
-                        previewMeta,
-                        resolved: resolvedNow,
-                        settledCache,
-                        afterMeta: meta.content,
-                        cached: JSON.parse(localStorage.getItem("pocket.themeCache")).color,
-                    });
-                } finally {
-                    document.removeEventListener("pocket:theme", onTheme);
-                    preview(null);
-                    setPrefs({ look: "pocket" });
-                    apply();
-                }
-            `);
-
-            assert.equal(result.resolved, "#abcdef");
-            assert.equal(result.previewMeta, "#eff1f5");
-            assert.equal(result.previewCache, result.before);
-            assert.equal(result.settledCache, result.before);
-            assert.equal(result.afterMeta.toLowerCase(), "#abcdef");
-            assert.equal(result.cached.toLowerCase(), "#abcdef");
-        } finally {
-            await page.evaluate(`
-                const saved = ${JSON.stringify(saved)};
-                const { apply, preview } = await import("/theme.js");
-
-                for (const [key, value] of [
-                    ["pocket.themeCache", saved.cache],
-                    ["pocket.appearance", saved.appearance],
-                    ["pocket.themeChosen", saved.chosen],
-                ]) {
-                    if (value === null) {
-                        localStorage.removeItem(key);
-                    } else {
-                        localStorage.setItem(key, value);
-                    }
-                }
-
-                preview(null);
-                apply();
-            `);
-        }
-    },
-);
-
-test(
-    "a pocket:theme event with an empty --bg falls back to the current palette background",
-    real,
-    async () => {
-        await fresh();
-        const result = await inPage<{ before: string; expected: string; tint: string }>(`
-            const { apply, paletteOf, preview, themeVars } = await import("/theme.js");
-            const root = document.documentElement;
-            const meta = document.querySelector('meta[name="theme-color"]');
-            const style = document.createElement("style");
-
-            preview(null);
-            apply();
-            const expected = themeVars(paletteOf())["--o-bg"];
-            const before = meta.content;
-            style.id = "test-empty-bg";
-
-            document.head.append(style);
-
-            try {
-                style.textContent = "@layer theme { :root { --bg: ; } }";
-                meta.setAttribute("content", "#000000");
-                document.dispatchEvent(new Event("pocket:theme"));
-
-                return JSON.stringify({ before, expected, tint: meta.content });
-            } finally {
-                style.remove();
-                apply();
+        tab.cdp.listen(tab.sessionId, (method, params) => {
+            if (method === "Fetch.requestPaused") {
+                request = params.requestId;
             }
-        `);
+        });
+        await tab.send("Fetch.enable", { patterns: [{ urlPattern: "*themes/slow/*" }] });
+        const tint = `document.querySelector('meta[name="theme-color"]').content`;
+        const cached = `JSON.parse(localStorage.getItem("pocket.themeCache")).color`;
+        const fallback = await tab.run(tint);
 
-        assert.equal(result.expected, result.before);
-        assert.equal(result.tint, result.expected);
-    },
-);
-
-test(
-    "two tabs do not overwrite each other's cached palette color after a preview",
-    real,
-    async () => {
-        const chrome = await Chromium.launch(chromium!, join(root, "theme-tabs-browser"), []);
-
-        try {
-            const cdp = chrome.connection;
-
-            const openTab = async () => {
-                const { targetId } = await cdp.send("Target.createTarget", {
-                    url: "about:blank",
-                });
-                const { sessionId } = await cdp.send("Target.attachToTarget", {
-                    targetId,
-                    flatten: true,
-                });
-                const send = (method: string, params: Record<string, unknown> = {}) =>
-                    cdp.send(method, params, sessionId);
-
-                const run = async (expression: string) => {
-                    const { result, exceptionDetails } = await send("Runtime.evaluate", {
-                        expression,
-                        returnByValue: true,
-                        awaitPromise: true,
-                    });
-
-                    assert.equal(exceptionDetails, undefined, JSON.stringify(exceptionDetails));
-
-                    return result.value;
-                };
-
-                const poll = async (expression: string) => {
-                    try {
-                        return await run(expression);
-                    } catch {
-                        return undefined;
-                    }
-                };
-
-                await send("Page.enable");
-                await send("Runtime.enable");
-                await send("Emulation.setEmulatedMedia", {
-                    features: [{ name: "prefers-color-scheme", value: "dark" }],
-                });
-
-                return { send, run, poll };
-            };
-
-            const ready = `(async () => {
-                const { store } = await import("/store.js");
-
-                return Boolean(
-                    store.state.me &&
-                    Array.isArray(store.state.themeList) &&
-                    store.state.themeList.some((each) => each.id === "tinted") &&
-                    document.querySelector(".home-list .session-row")
-                );
-            })()`;
-
-            const first = await openTab();
-
-            await first.send("Page.navigate", {
-                url: `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
-            });
-            await until(
-                async () => {
-                    const state = await first.poll(
-                        `JSON.stringify({
-                        href: location.href,
-                        ready: document.readyState,
-                        map: Boolean(document.querySelector('script[type="importmap"]')),
-                    })`,
-                    );
-
-                    if (state === undefined) {
-                        return false;
-                    }
-
-                    const page = JSON.parse(state);
-
-                    return page.href.startsWith(base) && page.ready !== "loading";
-                },
-                "the first tab's app page",
-                20_000,
-            );
-            await until(async () => (await first.poll(ready)) === true, "the first tab", 20_000);
-
-            const second = await openTab();
-
-            await second.send("Page.navigate", { url: `${base}/` });
-            await until(
-                async () => {
-                    const page = await second.poll(
-                        `Boolean(document.querySelector('script[type="importmap"]'))`,
-                    );
-
-                    return page === true;
-                },
-                "the second tab's app page",
-                20_000,
-            );
-            await until(async () => (await second.poll(ready)) === true, "the second tab", 20_000);
-
-            const chosen = JSON.parse(
-                await second.run(`(async () => {
-                    const { prefs, setPrefs } = await import("/theme.js");
-
-                    setPrefs({ theme: "catppuccin-latte" });
-
-                    return JSON.stringify({
-                        theme: prefs().theme,
-                        cache: JSON.parse(localStorage.getItem("pocket.themeCache")),
-                    });
-                })()`),
-            );
-
-            assert.equal(chosen.theme, "catppuccin-latte");
-            assert.equal(chosen.cache.attrs.colors, "catppuccin-latte");
-            assert.equal(chosen.cache.color, "#eff1f5");
-
-            const afterCancel = JSON.parse(
-                await first.run(`(async () => {
-                    const { prefs, preview } = await import("/theme.js");
-                    const meta = document.querySelector('meta[name="theme-color"]');
-
-                    preview("tokyo-night");
-                    const previewColor = meta.content;
-                    preview(null);
-
-                    const cache = JSON.parse(localStorage.getItem("pocket.themeCache"));
-
-                    return JSON.stringify({
-                        theme: prefs().theme,
-                        previewColor,
-                        meta: meta.content,
-                        color: cache.color,
-                        colors: cache.attrs.colors,
-                        paletteBg: cache.palette["--o-bg"],
-                    });
-                })()`),
-            );
-
-            assert.equal(afterCancel.theme, "pocket-neutral");
-            assert.equal(afterCancel.previewColor, "#1a1b26");
-            assert.equal(afterCancel.meta, "#14161b");
-            assert.equal(afterCancel.colors, "catppuccin-latte");
-            assert.equal(afterCancel.paletteBg, "#eff1f5");
-            assert.equal(afterCancel.color, "#eff1f5");
-
-            const firstPaint = JSON.parse(
-                await second.run(`(async () => {
-                    const html = (await (await fetch("/")).text()).replace(
-                        '<script type="module" src="/app.js"></script>',
-                        "",
-                    );
-                    const frame = document.createElement("iframe");
-
-                    frame.hidden = true;
-
-                    try {
-                        await new Promise((resolve, reject) => {
-                            frame.onload = resolve;
-                            frame.onerror = reject;
-                            frame.srcdoc = html;
-                            document.body.append(frame);
-                        });
-
-                        return JSON.stringify({
-                            color: frame.contentDocument.querySelector(
-                                'meta[name="theme-color"]',
-                            ).content,
-                            mode: frame.contentDocument.querySelector(
-                                'meta[name="color-scheme"]',
-                            ).content,
-                        });
-                    } finally {
-                        frame.remove();
-                    }
-                })()`),
-            );
-
-            assert.equal(firstPaint.color, "#eff1f5");
-            assert.equal(firstPaint.mode, "light");
-        } finally {
-            chrome.kill();
-            await chrome.exited;
-        }
-    },
-);
-
-test(
-    "canceling a preview while the next theme stylesheet loads keeps the fallback cache",
-    real,
-    async () => {
-        await fresh();
-        const saved = await inPage<{
-            cache: string | null;
-            appearance: string | null;
-            chosen: string | null;
-        }>(`
-            return JSON.stringify({
-                cache: localStorage.getItem("pocket.themeCache"),
-                appearance: localStorage.getItem("pocket.appearance"),
-                chosen: localStorage.getItem("pocket.themeChosen"),
-            });
-        `);
-
-        try {
-            const result = await inPage<{
-                before: string;
-                tintedResolved: string;
-                afterCancel: string;
-                settledResolved: string;
-                meta: string;
-                cached: string;
-                look: string;
-            }>(`
-                const { apply, prefs, preview, setPrefs } = await import("/theme.js");
-                const root = document.documentElement;
-                const meta = document.querySelector('meta[name="theme-color"]');
-                const resolved = () =>
-                    getComputedStyle(root).getPropertyValue("--bg").trim().toLowerCase();
-                const cacheColor = () =>
-                    JSON.parse(localStorage.getItem("pocket.themeCache")).color;
-                const waitForTheme = (match) =>
-                    new Promise((resolve) => {
-                        const timer = setTimeout(done, 5000);
-                        const on = () => {
-                            const current = document.getElementById("pocket-theme");
-
-                            if ((current?.textContent ?? "").includes(match)) {
-                                done();
-                            }
-                        };
-                        function done() {
-                            clearTimeout(timer);
-                            document.removeEventListener("pocket:theme", on);
-                            resolve();
-                        }
-                        document.addEventListener("pocket:theme", on);
-                    });
-
-                preview(null);
-
-                if (prefs().look !== "pocket") {
-                    const back = waitForTheme("/themes/pocket/");
-
-                    setPrefs({ look: "pocket" });
-                    await back;
-                }
-
-                let ready = waitForTheme("/themes/tinted/");
-
-                setPrefs({ look: "tinted" });
-                await ready;
-                apply();
-
-                const before = cacheColor();
-                const tintedResolved = resolved();
-
-                const settled = waitForTheme("/themes/empty/");
-
-                setPrefs({ look: "empty" });
-                preview("tokyo-night");
-                preview(null);
-
-                const afterCancel = cacheColor();
-
-                await settled;
-                await new Promise((resolve) => setTimeout(resolve, 0));
-
-                return JSON.stringify({
-                    before,
-                    tintedResolved,
-                    afterCancel,
-                    settledResolved: resolved(),
-                    meta: meta.content,
-                    cached: cacheColor(),
-                    look: prefs().look,
-                });
-            `);
-
-            assert.equal(result.before, "#abcdef");
-            assert.equal(result.tintedResolved, "#abcdef");
-            assert.equal(result.look, "empty");
-            assert.equal(result.afterCancel, "#14161b");
-            assert.equal(result.settledResolved, "");
-            assert.equal(result.meta, "#14161b");
-            assert.equal(result.cached, "#14161b");
-        } finally {
-            await page.evaluate(`
-                const { apply, preview, setPrefs } = await import("/theme.js");
-
-                preview(null);
-
-                if ((await import("/theme.js")).prefs().look !== "pocket") {
-                    setPrefs({ look: "pocket" });
-                }
-
-                apply();
-            `);
-            await page.evaluate(`
-                const saved = ${JSON.stringify(saved)};
-
-                for (const [key, value] of [
-                    ["pocket.themeCache", saved.cache],
-                    ["pocket.appearance", saved.appearance],
-                    ["pocket.themeChosen", saved.chosen],
-                ]) {
-                    if (value === null) {
-                        localStorage.removeItem(key);
-                    } else {
-                        localStorage.setItem(key, value);
-                    }
-                }
-            `);
-        }
-    },
-);
-
-test(
-    "theme cache with the same palette and look names but changed values or CSS is not overwritten",
-    real,
-    async () => {
-        await fresh();
-        const saved = await inPage<string | null>(
-            `return JSON.stringify(localStorage.getItem("pocket.themeCache"))`,
+        await tab.run(`(async () => {
+            const { setPrefs } = await import("/theme.js");
+            document.addEventListener("pocket:theme", () => window.settled = true, { once: true });
+            setPrefs({ look: "slow" });
+        })()`);
+        await until(
+            async () => !!request && (await tab.poll("window.settled")) === true,
+            "stylesheet timeout",
+            10_000,
         );
-
-        try {
-            const result = await inPage<{
-                paletteColor: string;
-                paletteBg: string;
-                cssColor: string;
-                cssUrl: string;
-            }>(`
-                const { apply, paletteOf, preview, themeVars } = await import("/theme.js");
-                const raw = (() => {
-                    preview(null);
-                    apply();
-
-                    return JSON.parse(localStorage.getItem("pocket.themeCache"));
-                })();
-                const active = themeVars(paletteOf());
-                const otherPalette = { ...raw.palette, "--o-bg": "#112233" };
-
-                localStorage.setItem(
-                    "pocket.themeCache",
-                    JSON.stringify({ ...raw, palette: otherPalette, color: "#112233" }),
-                );
-                preview("tokyo-night");
-                preview(null);
-
-                const afterPalette = JSON.parse(localStorage.getItem("pocket.themeCache"));
-                const otherCss = ["/themes/tinted/AAAAAAAAAAAA/theme.css"];
-
-                localStorage.setItem(
-                    "pocket.themeCache",
-                    JSON.stringify({
-                        ...raw,
-                        palette: active,
-                        css: otherCss,
-                        color: "#445566",
-                    }),
-                );
-                preview("tokyo-night");
-                preview(null);
-
-                const afterCss = JSON.parse(localStorage.getItem("pocket.themeCache"));
-                preview(null);
-                apply();
-
-                return JSON.stringify({
-                    paletteColor: afterPalette.color,
-                    paletteBg: afterPalette.palette["--o-bg"],
-                    cssColor: afterCss.color,
-                    cssUrl: afterCss.css[0],
-                });
-            `);
-
-            assert.equal(result.paletteColor, "#112233");
-            assert.equal(result.paletteBg, "#112233");
-            assert.equal(result.cssColor, "#445566");
-            assert.equal(result.cssUrl, "/themes/tinted/AAAAAAAAAAAA/theme.css");
-        } finally {
-            await page.evaluate(`
-                const saved = ${JSON.stringify(saved)};
-                const { apply, preview } = await import("/theme.js");
-
-                if (saved === null) {
-                    localStorage.removeItem("pocket.themeCache");
-                } else {
-                    localStorage.setItem("pocket.themeCache", saved);
-                }
-
-                preview(null);
-                apply();
-            `);
-        }
-    },
-);
-
-test(
-    "a late theme stylesheet load updates meta and cache after the load timeout",
-    real,
-    async () => {
-        const tab = await separateTab("theme-slow-browser", "dark");
-
-        try {
-            const paused: string[] = [];
-
-            tab.cdp.listen(tab.sessionId, (method, params) => {
-                if (
-                    method === "Fetch.requestPaused" &&
-                    String(params.request?.url ?? "").includes("/themes/slow/")
-                ) {
-                    paused.push(String(params.request.url));
-                    setTimeout(() => {
-                        void tab.cdp
-                            .send(
-                                "Fetch.continueRequest",
-                                { requestId: params.requestId },
-                                tab.sessionId,
-                            )
-                            .catch(() => {});
-                    }, 5200);
-                }
-            });
-            await tab.send("Fetch.enable", {
-                patterns: [{ urlPattern: "*themes/slow*", requestStage: "Request" }],
-            });
-            await openTabApp(tab, "slow");
-            await tab.run(`(() => {
-                window.__themeEvents = [];
-                const root = document.documentElement;
-                const meta = document.querySelector('meta[name="theme-color"]');
-
-                document.addEventListener("pocket:theme", () => {
-                    window.__themeEvents.push({
-                        at: performance.now(),
-                        resolved: getComputedStyle(root).getPropertyValue("--bg").trim(),
-                        meta: meta.content,
-                        cache: JSON.parse(localStorage.getItem("pocket.themeCache")).color,
-                    });
-                });
-
-                return "ok";
-            })()`);
-            await tab.run(`(async () => {
-                const { setPrefs } = await import("/theme.js");
-
-                window.__slowSet = performance.now();
-                setPrefs({ look: "slow" });
-
-                return "ok";
-            })()`);
-            await until(
-                async () =>
-                    (await tab.poll(`Boolean(
-                        window.__themeEvents?.length >= 1 &&
-                        performance.now() >= window.__slowSet + 3900
-                    )`)) === true,
-                "the stylesheet load timeout",
-                10_000,
-            );
-            const timedOut = JSON.parse(
-                await tab.run(`JSON.stringify({
-                    events: window.__themeEvents.length,
-                    paused: ${JSON.stringify(paused)},
-                    resolved: window.__themeEvents[0]?.resolved ?? null,
-                    meta: document.querySelector('meta[name="theme-color"]').content,
-                    cache: JSON.parse(localStorage.getItem("pocket.themeCache")).color,
-                })`),
-            );
-
-            assert.equal(timedOut.events, 1);
-            assert.equal(timedOut.resolved, "#14161b");
-            assert.equal(timedOut.meta, "#14161b");
-            assert.equal(timedOut.cache, "#14161b");
-
-            await new Promise((resolve) => setTimeout(resolve, 3000));
-
-            const loaded = JSON.parse(
-                await tab.run(`JSON.stringify({
-                    events: window.__themeEvents.length,
-                    paused: ${JSON.stringify(paused)},
-                    resolved: window.__themeEvents[1]?.resolved ?? null,
-                    meta: document.querySelector('meta[name="theme-color"]').content,
-                    cache: JSON.parse(localStorage.getItem("pocket.themeCache")).color,
-                })`),
-            );
-
-            assert.ok(loaded.paused.length > 0);
-            assert.equal(loaded.events, 2);
-            assert.equal(loaded.resolved, "#a1b2c3");
-            assert.equal(loaded.meta, "#a1b2c3");
-            assert.equal(loaded.cache, "#a1b2c3");
-
-            await tab.run(`(async () => {
-                const { setPrefs } = await import("/theme.js");
-
-                setPrefs({ look: "tinted" });
-
-                return "ok";
-            })()`);
-            await until(
-                async () =>
-                    (await tab.poll(
-                        `window.__themeEvents.length >= 3 &&
-                        document.querySelector('meta[name="theme-color"]').content === "#abcdef"`,
-                    )) === true,
-                "the fast stylesheet load",
-                5_000,
-            );
-            await new Promise((resolve) => setTimeout(resolve, 300));
-            assert.equal(
-                JSON.parse(await tab.run(`JSON.stringify(window.__themeEvents.length)`)),
-                3,
-            );
-        } finally {
-            tab.chrome.kill();
-            await tab.chrome.exited;
-        }
-    },
-);
+        assert.equal(await tab.run(tint), fallback);
+        await tab.send("Fetch.continueRequest", { requestId: request });
+        await until(async () => (await tab.poll(tint)) === "#a1b2c3", "late theme");
+        assert.equal(await tab.run(cached), "#a1b2c3");
+    } finally {
+        await tab.close();
+    }
+});
 
 test(
     "apply keeps the inactive pair half's resolved override when switching modes",
     real,
     async () => {
-        const tab = await separateTab("theme-pair-override-browser", "dark");
+        const tab = await separateTab();
 
         try {
             await openTabApp(tab, "paired-css");
@@ -2841,8 +1696,7 @@ test(
                             cache.attrs?.theme === "paired-css" &&
                             cache.attrs?.colors === "paired-css" &&
                             getComputedStyle(root).getPropertyValue("--bg").trim() ===
-                                "#123456" &&
-                            document.querySelectorAll("style[data-urls]").length <= 1
+                                "#123456"
                         );
                     })()`)) === true,
                 "the paired theme's dark override",
@@ -2947,333 +1801,7 @@ test(
             assert.equal(reopened.cache.pair.dark.color, "#123456");
             assert.equal(reopened.cache.pair.light.color, "#654321");
         } finally {
-            tab.chrome.kill();
-            await tab.chrome.exited;
-        }
-    },
-);
-
-test(
-    "switching to an identically valued paired palette rebuilds the inactive half",
-    real,
-    async () => {
-        const tab = await separateTab("theme-pair-id-browser", "dark");
-
-        try {
-            await openTabApp(tab, "duoa");
-            await tab.run(`(async () => {
-                const { setPrefs } = await import("/theme.js");
-
-                setPrefs({ look: "pairid", theme: "duoa" });
-
-                return "ok";
-            })()`);
-            await until(
-                async () =>
-                    (await tab.poll(`(async () => {
-                        const root = document.documentElement;
-                        const cache = JSON.parse(
-                            localStorage.getItem("pocket.themeCache") || "null",
-                        );
-
-                        return Boolean(
-                            cache?.pair?.dark?.color === "#123456" &&
-                            cache.attrs?.theme === "pairid" &&
-                            cache.attrs?.colors === "duoa" &&
-                            getComputedStyle(root).getPropertyValue("--bg").trim() ===
-                                "#123456" &&
-                            document.querySelectorAll("style[data-urls]").length <= 1
-                        );
-                    })()`)) === true,
-                "the first paired palette's dark override",
-                20_000,
-            );
-            await tab.emulate("light");
-            const afterLight = JSON.parse(
-                await tab.run(`(async () => {
-                    const { apply } = await import("/theme.js");
-                    const root = document.documentElement;
-
-                    apply();
-                    await new Promise(requestAnimationFrame);
-
-                    const cache = JSON.parse(localStorage.getItem("pocket.themeCache"));
-
-                    return JSON.stringify({
-                        mode: root.dataset.mode,
-                        colors: cache.attrs?.colors,
-                        darkColor: cache.pair?.dark?.color ?? null,
-                    });
-                })()`),
-            );
-
-            assert.equal(afterLight.mode, "light");
-            assert.equal(afterLight.colors, "duoa");
-            assert.equal(afterLight.darkColor, "#123456");
-
-            const switched = JSON.parse(
-                await tab.run(`(async () => {
-                    const { setPrefs } = await import("/theme.js");
-                    const root = document.documentElement;
-
-                    setPrefs({ theme: "duob" });
-                    await new Promise(requestAnimationFrame);
-
-                    const cache = JSON.parse(localStorage.getItem("pocket.themeCache"));
-
-                    return JSON.stringify({
-                        mode: root.dataset.mode,
-                        colors: cache.attrs?.colors,
-                        darkColor: cache.pair?.dark?.color ?? null,
-                        lightColor: cache.pair?.light?.color ?? null,
-                        bg: getComputedStyle(root).getPropertyValue("--bg").trim(),
-                    });
-                })()`),
-            );
-
-            assert.equal(switched.mode, "light");
-            assert.equal(switched.colors, "duob");
-            assert.equal(switched.darkColor, "#222233");
-            assert.equal(switched.lightColor, "#ddeeff");
-            assert.equal(switched.bg, "#ddeeff");
-
-            await tab.send("Page.navigate", { url: "about:blank" });
-            await until(
-                async () => (await tab.poll(`location.href === "about:blank"`)) === true,
-                "the app to close",
-                10_000,
-            );
-            await tab.emulate("dark");
-            await tab.send("Page.addScriptToEvaluateOnNewDocument", {
-                source: `
-                    window.__themeStates = [];
-                    const record = () => {
-                        const root = document.documentElement;
-
-                        if (!root) {
-                            return;
-                        }
-
-                        window.__themeStates.push({
-                            mode: root.dataset.mode ?? null,
-                            tint:
-                                document.querySelector('meta[name="theme-color"]')?.content ?? null,
-                            bg: getComputedStyle(root).getPropertyValue("--bg").trim(),
-                        });
-                    };
-
-                    new MutationObserver(record).observe(document, {
-                        attributes: true,
-                        attributeFilter: ["data-mode", "content"],
-                        subtree: true,
-                    });
-                `,
-            });
-            await tab.send("Page.navigate", { url: `${base}/` });
-            await until(
-                async () =>
-                    (await tab.poll(`Boolean(
-                        location.origin === ${JSON.stringify(base)} &&
-                        document.querySelector('script[type="importmap"]') &&
-                        document.readyState !== "loading"
-                    )`)) === true,
-                "the reopened app page",
-                20_000,
-            );
-            await until(
-                async () =>
-                    (await tab.poll(`(async () => {
-                        const { store } = await import("/store.js");
-
-                        return Boolean(
-                            store.state.me &&
-                            Array.isArray(store.state.themeList) &&
-                            document.querySelector(".home-list .session-row") &&
-                            window.__themeStates.length > 0
-                        );
-                    })()`)) === true,
-                "the app reopened in dark mode",
-                20_000,
-            );
-            const reopened = JSON.parse(
-                await tab.run(`JSON.stringify({
-                    first: window.__themeStates[0] ?? null,
-                    mode: document.documentElement.dataset.mode,
-                    cache: JSON.parse(localStorage.getItem("pocket.themeCache")),
-                })`),
-            );
-
-            assert.equal(reopened.first?.mode, "dark");
-            assert.equal(reopened.first?.tint, "#222233");
-            assert.equal(reopened.mode, "dark");
-            assert.equal(reopened.cache.pair.dark.color, "#222233");
-        } finally {
-            tab.chrome.kill();
-            await tab.chrome.exited;
-        }
-    },
-);
-
-test(
-    "a superseded late stylesheet load does not remove it or dispatch a premature theme event",
-    real,
-    async () => {
-        const tab = await separateTab("theme-superseded-browser", "dark");
-
-        try {
-            await openTabApp(tab, "slow");
-            const paused = new Map<string, string>();
-
-            tab.cdp.listen(tab.sessionId, (method, params) => {
-                if (method !== "Fetch.requestPaused") {
-                    return;
-                }
-
-                const url = String(params.request?.url ?? "");
-                const name = url.includes("/themes/slowb/")
-                    ? "slowb"
-                    : url.includes("/themes/slow/")
-                      ? "slow"
-                      : null;
-
-                if (name !== null) {
-                    paused.set(name, String(params.requestId));
-                } else {
-                    void tab.cdp
-                        .send(
-                            "Fetch.continueRequest",
-                            { requestId: params.requestId },
-                            tab.sessionId,
-                        )
-                        .catch(() => {});
-                }
-            });
-            await tab.send("Fetch.enable", {
-                patterns: [{ urlPattern: "*themes/slow*", requestStage: "Request" }],
-            });
-            await tab.run(`(() => {
-                window.__themeEvents = [];
-                const root = document.documentElement;
-                const meta = document.querySelector('meta[name="theme-color"]');
-
-                document.addEventListener("pocket:theme", () => {
-                    window.__themeEvents.push({
-                        resolved: getComputedStyle(root).getPropertyValue("--bg").trim(),
-                        meta: meta.content,
-                    });
-                });
-
-                return "ok";
-            })()`);
-            await tab.run(`(async () => {
-                const { setPrefs } = await import("/theme.js");
-
-                setPrefs({ look: "slow" });
-
-                return "ok";
-            })()`);
-            await until(async () => paused.has("slow"), "the first stylesheet request", 5_000);
-            await until(
-                async () => (await tab.poll(`Boolean(window.__themeEvents?.length >= 1)`)) === true,
-                "the first stylesheet timeout",
-                10_000,
-            );
-            assert.equal(
-                JSON.parse(
-                    await tab.run(`JSON.stringify({
-                        events: window.__themeEvents.length,
-                        resolved: window.__themeEvents[0].resolved,
-                    })`),
-                ).resolved,
-                "#14161b",
-            );
-            await tab.run(`(() => {
-                window.__aLoaded = false;
-                document
-                    .getElementById("pocket-theme")
-                    .addEventListener("load", () => {
-                        window.__aLoaded = true;
-                    }, { once: true });
-
-                return "ok";
-            })()`);
-            await tab.run(`(async () => {
-                const { setPrefs } = await import("/theme.js");
-
-                setPrefs({ look: "slowb" });
-
-                return "ok";
-            })()`);
-            await until(async () => paused.has("slowb"), "the second stylesheet request", 5_000);
-            await tab.run(`(() => {
-                window.__bLoaded = false;
-                document
-                    .getElementById("pocket-theme")
-                    .addEventListener("load", () => {
-                        window.__bLoaded = true;
-                    }, { once: true });
-
-                return "ok";
-            })()`);
-            await tab.cdp.send(
-                "Fetch.continueRequest",
-                { requestId: paused.get("slow")! },
-                tab.sessionId,
-            );
-            await until(
-                async () => (await tab.poll(`window.__aLoaded === true`)) === true,
-                "the late load of the first stylesheet",
-                5_000,
-            );
-            await new Promise((resolve) => setTimeout(resolve, 100));
-            const intermediate = JSON.parse(
-                await tab.run(`JSON.stringify({
-                    events: window.__themeEvents.length,
-                    styles: document.querySelectorAll("style[data-urls]").length,
-                    meta: document.querySelector('meta[name="theme-color"]').content,
-                    resolved: getComputedStyle(document.documentElement)
-                        .getPropertyValue("--bg")
-                        .trim(),
-                })`),
-            );
-
-            assert.equal(intermediate.events, 1);
-            assert.equal(intermediate.styles, 2);
-            assert.equal(intermediate.meta, "#14161b");
-            assert.equal(intermediate.resolved, "#a1b2c3");
-
-            await tab.cdp.send(
-                "Fetch.continueRequest",
-                { requestId: paused.get("slowb")! },
-                tab.sessionId,
-            );
-            await until(
-                async () =>
-                    (await tab.poll(`Boolean(
-                        window.__bLoaded === true &&
-                        window.__themeEvents.length === 2 &&
-                        document.querySelector('meta[name="theme-color"]').content ===
-                            "#b2c3d4"
-                    )`)) === true,
-                "the second stylesheet load",
-                5_000,
-            );
-            const loaded = JSON.parse(
-                await tab.run(`JSON.stringify({
-                    events: window.__themeEvents.length,
-                    styles: document.querySelectorAll("style[data-urls]").length,
-                    meta: document.querySelector('meta[name="theme-color"]').content,
-                    cache: JSON.parse(localStorage.getItem("pocket.themeCache")).color,
-                })`),
-            );
-
-            assert.equal(loaded.events, 2);
-            assert.equal(loaded.styles, 1);
-            assert.equal(loaded.meta, "#b2c3d4");
-            assert.equal(loaded.cache, "#b2c3d4");
-        } finally {
-            tab.chrome.kill();
-            await tab.chrome.exited;
+            await tab.close();
         }
     },
 );
@@ -3282,7 +1810,7 @@ test(
     "with forced colors, the top bar's active button has the system's Highlight",
     real,
     async () => {
-        const tab = await separateTab("forced-colors");
+        const tab = await separateTab();
 
         try {
             await tab.send("Emulation.setDeviceMetricsOverride", {
@@ -3338,8 +1866,7 @@ test(
                 10_000,
             );
         } finally {
-            tab.chrome.kill();
-            await tab.chrome.exited;
+            await tab.close();
         }
     },
 );

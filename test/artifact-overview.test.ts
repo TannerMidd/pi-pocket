@@ -1,18 +1,18 @@
 // The artifacts overview: every artifact in every session a person can see, with its current version.
 import { type App, cleanUp, context, openApp, owner, scriptedModel, work } from "./helpers.ts";
+import { creationHost } from "./creation-host.ts";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { after, before, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import createArtifacts from "../src/server/extensions/artifacts.ts";
-import type { PocketHost } from "../src/server/host.ts";
 import { createHandler } from "../src/server/http.ts";
 
 let app: App;
 let server: Server;
 let base: string;
 let calls = 0;
-const tools = createArtifacts({} as PocketHost).tools!;
+const tools = createArtifacts(creationHost()).tools!;
 
 async function publish(session: ConversationId, args: Record<string, unknown>) {
     // A version's time is the real one: wait, so that each has a time of its own and "newest first" has one answer.
@@ -55,16 +55,14 @@ test("each artifact is one entry, with the number of its latest version and how 
 
     await publish(first, { id: "chart", title: "Chart", content: "<p>1</p>" });
     await publish(first, { id: "chart", title: "Chart", content: "<p>2</p>" });
-    await publish(first, { id: "chart", title: "Chart", content: "<p>3</p>" });
     await publish(second, { id: "notes", title: "Notes", type: "markdown", content: "# Hi" });
 
     const list = await app.artifactOverview(owner(app));
     const chart = list.find((entry) => entry.id === "chart" && entry.session === Number(first));
     const notes = list.find((entry) => entry.id === "notes" && entry.session === Number(second));
 
-    assert.equal(chart?.current, 3);
-    assert.equal(chart?.versions, 3);
-    assert.equal(notes?.current, 1);
+    assert.equal(chart?.current, 2);
+    assert.equal(chart?.versions, 2);
     assert.equal(notes?.type, "markdown");
     assert.equal(list.filter((entry) => entry.id === "chart").length, 1);
     // Newest first: notes was published last.

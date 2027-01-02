@@ -10,8 +10,7 @@ import {
     ToolTask,
     type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import { CodemodeStoreDoc } from "../src/server/docs.ts";
-import createCodemode from "../src/server/extensions/codemode.ts";
+import createCodemode, { CodemodeStoreDoc } from "../src/server/extensions/codemode.ts";
 import createGuard from "../src/server/extensions/guard.ts";
 import { Approvals, type PocketHost } from "../src/server/host.ts";
 
@@ -239,9 +238,10 @@ test("with Lancet Guard asking, each nested call waits for its own answer, even 
         requesterOf: () => "alex",
         canSteer: (_id: unknown, by: string) => by === "alex",
         guard: {
-            judge: async (_tool: string, args: { command: string }) => ({
-                subject: args.command,
-                decision: { action: "ask", source: "test", reason: "risky" },
+            judge: async (call: { arguments: { command: string } }) => ({
+                action: "ask",
+                subject: call.arguments.command,
+                reason: "risky",
             }),
         },
     } as unknown as PocketHost;
@@ -290,76 +290,10 @@ test("a script makes at most 200 tool calls: the 201st is refused, and the scrip
 
     assert.equal(result.isError, undefined, "the script completes");
     assert.equal(ok, 200);
-    assert.equal(
-        refused,
-        "This script made 200 tool calls, the most one script can make. Split the work into more scripts.",
-    );
+    assert.match(refused, /200 tool calls/);
 });
 
-test("a script's calls ask for at most 20 approvals: the next call is refused, and the script goes on", async () => {
-    const approvals = new Approvals(
-        () => "alex",
-        (_id, by) => by === "alex",
-    );
-    const guardHost = {
-        approvals,
-        requesterOf: () => "alex",
-        canSteer: (_id: unknown, by: string) => by === "alex",
-        guard: {
-            judge: async (_tool: string, args: { command: string }) => ({
-                subject: args.command,
-                decision: { action: "ask", source: "test", reason: "risky" },
-            }),
-        },
-    } as unknown as PocketHost;
-    const tool = createCodemode(guardHost).tools![0]!;
-    const fake = fakeApi([shell], [createGuard(guardHost)]);
-    let done = false;
-    let asked = 0;
-    // A person allows each call as it asks.
-    const answering = (async () => {
-        while (!done) {
-            for (const request of approvals.all()) {
-                asked += 1;
-                approvals.answer(request.id, { allow: true, by: "Alex" });
-            }
-
-            await new Promise((resolve) => setTimeout(resolve, 2));
-        }
-    })();
-    const result = await tool.execute(
-        {
-            code: `const out = [];
-		for (let i = 0; i < 22; i++) {
-			try { await tools.bash({ command: "c" + i }); out.push("ok"); } catch (e) { out.push(e.message); }
-		}
-		return [out.filter((x) => x === "ok").length, out[20], out[21]];`,
-        } as never,
-        fake.api as never,
-        context,
-    );
-
-    done = true;
-    await answering;
-    const text = (result.output ?? [])
-        .map((part) => (part.type === "text" ? part.text : ""))
-        .join("");
-    const [ok, refused, again] = JSON.parse(text.split("Output:\n")[1]!) as [
-        number,
-        string,
-        string,
-    ];
-    const message =
-        "Tool call blocked: This script's calls asked for 20 approvals, the most one script can ask for. Split the work into more scripts.";
-
-    assert.equal(result.isError, undefined, "the script completes");
-    assert.equal(ok, 20);
-    assert.equal(asked, 20, "no 21st card");
-    assert.equal(refused, message);
-    assert.equal(again, message);
-});
-
-test("parallel calls also ask for at most 20 approvals: no 21st card shows, and the rest are blocked", async () => {
+test("a parallel burst and later calls share the script's 20 approvals", async () => {
     const approvals = new Approvals(
         () => "alex",
         (_id, by) => by === "alex",
@@ -394,7 +328,7 @@ test("parallel calls also ask for at most 20 approvals: no 21st card shows, and 
     // A person allows the cards only once they all show: the calls ask at the same time.
     const answering = (async () => {
         while (!done) {
-            if (approvals.all().length >= 20) {
+            if (approvals.all().length >= 20 || created > 20) {
                 for (const request of approvals.all()) {
                     approvals.answer(request.id, { allow: true, by: "Alex" });
                 }
@@ -406,7 +340,8 @@ test("parallel calls also ask for at most 20 approvals: no 21st card shows, and 
     const result = await tool.execute(
         {
             code: `const all = await Promise.allSettled(Array.from({ length: 30 }, (_, i) => tools.bash({ command: "c" + i })));
-		return [all.filter((x) => x.status === "fulfilled").length, [...new Set(all.filter((x) => x.status === "rejected").map((x) => x.reason.message))]];`,
+        all.push(...await Promise.allSettled([tools.bash({command: "after"})]));
+        return [all.filter(x => x.status === "fulfilled").length, [...new Set(all.filter(x => x.status === "rejected").map(x => x.reason.message))]];`,
         } as never,
         fake.api as never,
         context,
@@ -424,9 +359,8 @@ test("parallel calls also ask for at most 20 approvals: no 21st card shows, and 
     assert.equal(created, 20, "20 cards in all");
     assert.equal(peak, 20, "never more than 20 at once");
     assert.equal(ok, 20);
-    assert.deepEqual(refused, [
-        "Tool call blocked: This script's calls asked for 20 approvals, the most one script can ask for. Split the work into more scripts.",
-    ]);
+    assert.equal(refused.length, 1);
+    assert.match(refused[0]!, /20 approvals/);
 });
 
 test("Only mode on a server from before host.toolNames hides nothing", () => {

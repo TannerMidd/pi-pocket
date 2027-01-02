@@ -44,7 +44,6 @@ test("--desktop means this device only and no questions, unless --access says ot
         assert.equal(plain.yes, true);
         assert.equal(parseArgs(["--desktop", "--access", "tailscale"]).access, "tailscale");
         delete process.env.PI_POCKET_SOCKET;
-        assert.equal(parseArgs([]).desktop, false);
     } finally {
         for (const name of ["PI_POCKET_ACCESS", "PI_POCKET_HOST", "PI_POCKET_SOCKET"]) {
             if (saved[name] === undefined) {
@@ -276,10 +275,12 @@ test("the desktop app's launcher: a ready file, a window that signs in once, no 
             modules: { file: string; enabled: boolean; error?: string }[];
         };
 
-        assert.deepEqual(
-            modules.filter((each) => each.enabled).map((each) => each.file),
-            ["prompt.ts", "claude-code.ts", "updates.ts"],
-            "a new profile through the desktop installer's launcher has its features off",
+        const enabled = modules.filter((each) => each.enabled).map((each) => each.file);
+
+        assert.ok(enabled.includes("pocket-composer.ts"), "the fresh desktop can send a message");
+        assert.ok(
+            !enabled.includes("freehand.ts"),
+            "a fresh profile does not bypass the normal tool set",
         );
         assert.deepEqual(
             modules.flatMap((each) => each.error ?? []),

@@ -1,21 +1,23 @@
-// What Pi did: its thinking and tool calls, a line each on a timeline, folded into groups that open. It hears which
-// answer a jump asked to see (`pocket:reveal`).
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { activityOpen } from "./activity-fold.js";
-import { agyRunOfCall, agyViewer, openAgyRun } from "./agy-links.js";
+// What Pi did: each thought and tool call with its output and controls, and what the `activity` view gets of a group of
+// them (`ActivityGroup`). It hears which answer a jump asked to see (`pocket:reveal`).
+import { Fragment } from "preact";
+import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { activityOpen, openTools } from "./activity-fold.js";
 import { noteRevealed } from "./entry-presentation.js";
-import { browserAvailable, setBrowserOpen } from "./browser.js";
-import { argsText, describeCall, describersRevision } from "./calls.js";
+import { argsText, callFacts, callView, describeCall, describersRevision } from "./calls.js";
 import { jumpToHistoricalEntry } from "./chat.js";
 import { DiffBlock } from "./diff.js";
 import { fromServer } from "./seen.js";
 import { Highlighted, InlineArtifact } from "./rich.js";
 import { SurfaceCard } from "./surfaces.js";
+import { surfaceOfCall } from "./surfaces-model.js";
+import { transcriptReader } from "./transcript-reader.js";
 import { WidgetCard } from "./widget-card.js";
-import { actions, attempt, notify, openSheet, store } from "./store.js";
-import { openSubagent, stateOf } from "./subagents.js";
+import { actions, attempt, notify, store } from "./store.js";
+import { stateOf } from "./subagents.js";
 import { prefs } from "./theme.js";
 import {
+    activityStep,
     diffCounts,
     lineCount,
     matchCount,
@@ -28,15 +30,21 @@ import {
     withoutNotes,
 } from "./turns.js";
 import { copyText, formatDuration, html, Icon, openFile, Spinner } from "./ui.js";
-import { FoldedLessons, LessonCall, memoryAvailable } from "./sheets/memory.js";
-import { agentsKey, keep, Memo, settledFor, unrolling } from "./transcript-shared.js";
+import { FoldedLessons, memoryAvailable, useMemory } from "./sheets/memory.js";
+import { hasView, renderDefault, renderView, useContributionDrafts, viewKey } from "./views.js";
+import {
+    agentsKey,
+    createRows,
+    inSession,
+    keep,
+    settledFor,
+    unrolling,
+} from "./transcript-shared.js";
 import { EntryImages } from "./transcript-messages.js";
-import { AskAnswers, decided, pendingLabel } from "./transcript-approvals.js";
-
-// ─── What Pi did: its thinking and tool calls, a line each on a timeline ───────────────
-
-/** The tools that publish artifacts: `artifact_inline` (from before 0.28) is `artifact` with `inline: true`. */
-const isArtifactCall = (name) => name === "artifact" || name === "artifact_inline";
+import { decided, pendingLabel } from "./transcript-approvals.js";
+import { drawThought, THOUGHT } from "./transcript-thought.js";
+import { extraDeps, isArtifactCall, lessonCardAt, stepExtras } from "./transcript-extras.js";
+export { LESSON_CARDS, setNewestLessonCall } from "./transcript-extras.js";
 
 /** Measure the visible end before Preact draws. After follow places it, uncover the new work
  * and move its neighbors from their old screen positions, without changing layout or scroll.
@@ -526,33 +534,29 @@ function callStatus({ result, slot, approval, decision, streaming, canRun, busy 
 }
 
 /** A thought, on the timeline: open it to read it. */
-function ThoughtStep({ block, streaming, words, arriving }) {
+function ThoughtStep({ block, streaming, words, arriving, conversationId }) {
     const [fresh] = useState(arriving);
     // With Show thinking on Open, a thought once written shows its words (the live line shows the one being written).
     const [chosen, setChosen] = useState(null);
     const unrolled = useRef(-Infinity);
     // One whose words have not come yet (`partial`, as a session opens) opens once they have, if it was asked to.
-    const open = !block.partial && (chosen ?? (words && !streaming && Boolean(block.text?.trim())));
-
-    return html`<div
-        class=${`step ${open ? "open" : ""} ${fresh ? "arriving" : ""}`}
-        data-part="thinking"
-        data-status=${streaming ? "running" : "done"}
-    >
+    const text = block.redacted ? "" : block.text;
+    const open = !block.partial && (chosen ?? (words && !streaming && Boolean(text?.trim())));
+    const label = streaming ? "Thinking" : block.redacted ? "Thought (redacted)" : "Thought";
+    const toggle = inSession(conversationId, () => {
+        unrolled.current = open ? -Infinity : performance.now();
+        setChosen(!open);
+    });
+    const original = () => html`
         <div class="step-line">
             <button
                 class="step-head"
                 data-part="step-head"
                 aria-expanded=${open}
-                onClick=${() => {
-                    unrolled.current = open ? -Infinity : performance.now();
-                    setChosen(!open);
-                }}
+                onClick=${toggle}
             >
                 <${StepMark} status=${streaming ? "running" : "done"} kind="thought" />
-                <span class="step-label" data-part="step-label">
-                    ${streaming ? "Thinking" : block.redacted ? "Thought (redacted)" : "Thought"}
-                </span>
+                <span class="step-label" data-part="step-label">${label}</span>
                 <span class="step-subject"></span>
                 ${streaming && html`<${Spinner} label="Thinking" />`}
             </button>
@@ -560,14 +564,25 @@ function ThoughtStep({ block, streaming, words, arriving }) {
         ${
             open &&
             html`<div class=${`step-body ${unrolling(unrolled)}`} data-part="step-detail">
-                <div class="thought-body">${block.text}</div>
+                <div class="thought-body">${text}</div>
             </div>`
         }
+    `;
+
+    return html`<div
+        class=${`step ${open ? "open" : ""} ${fresh ? "arriving" : ""}`}
+        data-part="thinking"
+        data-status=${streaming ? "running" : "done"}
+    >
+        ${drawThought({ conversationId, block, part: "Step", label, streaming, open, opening: open && unrolling(unrolled) !== "", toggle, words: () => text }, original)}
     </div>`;
 }
 
+const toolDisclosure = openTools(store);
+
 /** One tool call on the timeline: what it did and how it went, and tapped, its input and output. */
 function ToolStep({
+    groupId,
     compact,
     arriving,
     call,
@@ -575,21 +590,32 @@ function ToolStep({
     slot,
     approval,
     entryId,
+    interrupted,
     streaming,
     canRun,
     busy,
     conversationId,
+    onUse,
 }) {
-    const [expanded, setOpen] = useState(
+    const disclosure = toolDisclosure(conversationId, entryId, call.id);
+    const [expanded, show] = useState(
         () =>
             compact ||
+            disclosure?.open ||
             (revealingCall.callId === call.id &&
+                (revealingCall.groupId == null || revealingCall.groupId === groupId) &&
                 Date.now() - revealingCall.at < 2000 &&
                 (revealingCall.entryId === null ||
                     entryId === undefined ||
                     revealingCall.entryId === entryId)),
     );
     const open = compact || expanded;
+
+    const setOpen = (value) => {
+        disclosure?.set(value);
+        show(value);
+    };
+
     const unrolled = useRef(-Infinity);
     const [full, setFull] = useState(null);
     const outputRef = useRef(null);
@@ -609,26 +635,28 @@ function ToolStep({
         was.current = status;
     }
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         const revealCall = (event) => {
             const detail = event.detail;
 
             if (
                 detail?.callId === call.id &&
+                (detail.groupId == null || detail.groupId === groupId) &&
                 (detail.entryId === undefined ||
                     detail.entryId === null ||
                     entryId === undefined ||
                     detail.entryId === entryId)
             ) {
+                // A jump opens its target here, not a hand-opened step to remember across renderers.
                 unrolled.current = performance.now();
-                setOpen(true);
+                show(true);
             }
         };
 
         document.addEventListener("pocket:reveal-call", revealCall);
 
         return () => document.removeEventListener("pocket:reveal-call", revealCall);
-    }, [call.id, entryId]);
+    }, [call.id, entryId, groupId]);
 
     const details = full?.result?.details ?? result?.details ?? slot?.details;
     const args = (full?.call ?? call).args ?? {};
@@ -665,6 +693,72 @@ function ToolStep({
         followOutput.current = element.scrollHeight - element.scrollTop - element.clientHeight < 12;
     };
 
+    // An extension's own drawing of its tool's result (`pocket.toolCall`). A call that waits, or was denied or stopped, is
+    // the app's alone, as is one still being written, or not whole yet: what shows then is what Pi asked for.
+    const settled =
+        ["running", "done", "error"].includes(status) &&
+        !streaming &&
+        !call.partial &&
+        !result?.partial;
+    const locked =
+        !settled ||
+        interrupted ||
+        Boolean(decision) ||
+        slot?.status === "pending" ||
+        slot?.status === "waiting" ||
+        STOPPED.test(resultText ?? "") ||
+        (call.name === "ask" && Array.isArray(details?.answers));
+    // A result that carries a decision, pending question or lesson is never made into a plugin's card. A lesson's own
+    // step can still have extras: the app draws what waits for approval over them.
+    const sealed = locked || (call.name === "memory" && typeof details?.lesson === "string");
+    const point = `pocket-transcript.tool/${call.name}`;
+    const custom = !sealed && hasView(point);
+    const own = !sealed && !custom ? callView(call.name) : undefined;
+    const reads = own !== undefined && (open || (own.outcome !== undefined && status === "done"));
+    // The input can be here whole before there is a result to get.
+    const cut = Boolean(
+        (!full && call.clipped) ||
+        (!full?.result &&
+            (result?.clipped ||
+                diffClipped ||
+                (result ? result.detailsClipped : slot?.detailsClipped))),
+    );
+    const facts = useMemo(
+        () =>
+            reads
+                ? callFacts({
+                      id: call.id,
+                      conversationId,
+                      tool: call.name,
+                      args,
+                      state: CALL_STATES[status],
+                      output: output ?? "",
+                      details,
+                      clipped: cut,
+                  })
+                : null,
+        [reads, call, result, slot, full, status, conversationId],
+    );
+    const [plainFor, setPlainFor] = useState(null);
+    const provider = custom ? viewKey(point) : own?.draw ? describersRevision() : null;
+    const plain = provider !== null && plainFor === provider;
+    const loading = useRef(null);
+
+    /** Get the whole call once, by the entry's own route, which checks who asks: `facts` then has it. */
+    const load = async () => {
+        if (
+            cut &&
+            result &&
+            entryId !== undefined &&
+            conversationId === store.state.conversationId
+        ) {
+            loading.current ??= loadFull().finally(() => {
+                loading.current = null;
+            });
+            await loading.current;
+        }
+    };
+
     const loadFull = () =>
         attempt(async () => {
             const assistant = await actions.fullEntry(entryId);
@@ -672,7 +766,7 @@ function ToolStep({
                 (block) => block.type === "toolCall" && block.id === call.id,
             );
             const fullResult =
-                (result?.clipped || diffClipped) && result
+                (result?.clipped || (own && result?.detailsClipped) || diffClipped) && result
                     ? await actions.fullEntry(result.id)
                     : null;
 
@@ -685,14 +779,11 @@ function ToolStep({
             () => notify("error", "Could not copy."),
         );
 
-    // An image a read returned is already on screen elsewhere: it shows only when the call is opened.
-    const imagesInside = call.name === "read";
-    let body = null;
+    // Individual display mounts only. Never pass the containing arrays, props or a call snapshot.
+    const parts = {};
 
     if (open) {
         const clipped = (call.clipped || result?.clipped || diffClipped) && !full;
-        const parts = [];
-        const toolbar = [];
 
         if (
             (call.name === "read" || call.name === "write" || call.name === "edit") &&
@@ -702,16 +793,14 @@ function ToolStep({
         ) {
             const at = call.name === "read" && args.offset ? `:${args.offset}` : "";
 
-            toolbar.push(
-                html`<button
+            parts.OpenFile = () => html`<button
                     class="link small tool-open"
                     aria-label=${compact ? `Open file ${args.path}` : undefined}
                     title=${args.path}
                     onClick=${() => openFile(`${args.path}${at}`)}
                 >
                     Open ${compact ? "file" : args.path.split("/").pop()} →
-                </button>`,
-            );
+                </button>`;
         }
 
         const commandCopy =
@@ -740,82 +829,66 @@ function ToolStep({
                     : null;
 
         if (commandCopy) {
-            toolbar.push(
-                html`<button
+            parts.CopyInput = () => html`<button
                     type="button"
                     class="link small step-copy"
                     onClick=${() => void copyBlock(commandCopy.text, commandCopy.label)}
                 >
                     Copy ${commandCopy.label}
-                </button>`,
-            );
+                </button>`;
         }
 
         if (outputCopy) {
-            toolbar.push(
-                html`<button
+            parts.CopyOutput = () => html`<button
                     type="button"
                     class="link small step-copy"
                     onClick=${() => void copyBlock(outputCopy.text, outputCopy.label)}
                 >
                     ${compact && html`<${Icon} name="copy" size=${14} />`} Copy ${outputCopy.label}
-                </button>`,
-            );
+                </button>`;
         }
 
-        if (toolbar.length > 0) {
-            parts.push(html`<div class="step-toolbar">${toolbar}</div>`);
-        }
-
-        if (imagesInside && result?.images > 0) {
-            parts.push(
-                html`<${EntryImages}
+        if (call.name === "read" && result?.images > 0) {
+            parts.Images = () => html`<${EntryImages}
                     entryId=${result.id}
                     count=${result.images}
                     label=${`${call.name} image`}
-                />`,
-            );
+                />`;
         }
 
         if (call.name === "bash") {
-            parts.push(html`<pre class="cmd">$ ${args.command}</pre>`);
+            parts.Command = () => args.command;
         }
 
         if (call.name === "write" && args.content) {
-            parts.push(
-                html`<${Highlighted} class="output" text=${args.content} lang=${args.path} />`,
-            );
+            parts.Content = () =>
+                html`<${Highlighted} class="output" text=${args.content} lang=${args.path} />`;
         }
 
         if (call.name === "edit") {
             if (details?.diff) {
-                parts.push(
-                    html`<${DiffBlock} text=${details.diff} path=${args.path ?? ""} bare=${true} />`,
-                );
+                parts.Diff = () =>
+                    html`<${DiffBlock} text=${details.diff} path=${args.path ?? ""} bare=${true} />`;
             } else if (Array.isArray(args.edits)) {
-                parts.push(
-                    html`<pre class="output">
-                        ${args.edits.map((edit) => `- ${edit.oldText}\n+ ${edit.newText}`).join("\n\n")}
-                    </pre>`,
-                );
+                parts.Edits = () =>
+                    args.edits.map((edit) => `- ${edit.oldText}\n+ ${edit.newText}`).join("\n\n");
             }
         }
 
         if (call.name === "subagent" && args.message) {
-            parts.push(html`<div class="tool-note">${args.message}</div>`);
+            parts.Note = () => args.message;
         }
 
         if (call.name === "codemode") {
             if (args.code) {
-                parts.push(html`<pre class="cmd">${args.code}</pre>`);
+                parts.Command = () => args.code;
             }
 
             // The script's own tool calls, live while it runs.
             const nested = Array.isArray(details?.calls) ? details.calls : [];
 
             if (nested.length > 0) {
-                parts.push(
-                    html`<div class="nested-calls">
+                parts.Calls = () => html`<div class="nested-calls">
                         ${nested.map(
                             (each) => html`<div class=${`nested-call ${each.status}`}>
                                 <span class="nested-status">
@@ -832,25 +905,20 @@ function ToolStep({
                                 }
                             </div>`,
                         )}
-                    </div>`,
-                );
+                    </div>`;
             }
         }
 
         if (isArtifactCall(call.name) && (args.content || args.edits)) {
-            parts.push(
-                html`<pre class="output">
-                    ${args.content ?? JSON.stringify(args.edits, null, 2)}
-                </pre>`,
-            );
+            parts.Arguments = () => args.content ?? JSON.stringify(args.edits, null, 2);
         }
 
         if (call.name === "browser") {
-            parts.push(
-                args.script
-                    ? html`<pre class="cmd">${args.script}</pre>`
-                    : html`<pre class="output">${argsText(args)}</pre>`,
-            );
+            if (args.script) {
+                parts.Command = () => args.script;
+            } else {
+                parts.Arguments = () => argsText(args);
+            }
         }
 
         const recallHits =
@@ -867,8 +935,8 @@ function ToolStep({
                 : null;
 
         if (recallHits) {
-            parts.push(
-                html`<div class="recall-sources recall-hits" data-part="recall-sources">
+            parts.Sources =
+                () => html`<div class="recall-sources recall-hits" data-part="recall-sources">
                     ${recallHits.map((hit) => {
                         const roleLabel = hit.roleLabel ?? hit.role ?? "";
                         const preview =
@@ -892,13 +960,11 @@ function ToolStep({
                             }
                         </div>`;
                     })}
-                </div>`,
-            );
+                </div>`;
         }
 
         if (recallEntries) {
-            parts.push(
-                html`<div class="recall-sources" data-part="recall-sources">
+            parts.Sources = () => html`<div class="recall-sources" data-part="recall-sources">
                     ${recallEntries.map((item) => {
                         const roleLabel = item.roleLabel ?? item.role ?? "";
 
@@ -912,8 +978,7 @@ function ToolStep({
                             ${item.clipped && html`<span class="evidence-badge">clipped</span>`}
                         </button>`;
                     })}
-                </div>`,
-            );
+                </div>`;
         }
 
         if (
@@ -934,94 +999,76 @@ function ToolStep({
             const text = argsText(args);
 
             if (text !== "") {
-                parts.push(html`<pre class="output">${text}</pre>`);
+                parts.Arguments = () => text;
             }
         }
 
         if (showOutput) {
-            parts.push(
-                html`<pre
+            parts.Output = () => html`<pre
                     ref=${outputRef}
                     onScroll=${onOutputScroll}
                     class=${`output ${result?.isError ? "error" : ""}`}
-                >${output}</pre>`,
-            );
+                >${output}</pre>`;
         }
 
         // A call still streaming has no stored entry to load yet.
         if (clipped && entryId !== undefined) {
-            parts.push(html`<button class="link" onClick=${loadFull}>Load everything</button>`);
+            parts.Load = () =>
+                html`<button class="link" onClick=${inSession(conversationId, loadFull)}>Load everything</button>`;
         }
-
-        body = html`<div class=${`step-body ${unrolling(unrolled)}`} data-part="step-detail">
-            ${parts}
-        </div>`;
     }
 
-    const artifact = isArtifactCall(call.name) && details?.id ? details : null;
-    const artifactType = artifact
-        ? view.artifacts.find((each) => each.id === artifact.id)?.type
-        : undefined;
-    const artifactSrc = artifact
-        ? `/a/${view.conversation.id}/${encodeURIComponent(artifact.id)}/${artifact.version}`
-        : null;
-    const child =
-        call.name === "subagent"
-            ? (details?.conversationId ??
-              view.subagents.find((agent) => agent.name === args.name)?.conversationId)
-            : undefined;
     const words = stepWords(call);
     const { label } = words;
     // A team call names the session it is about by its title, when this person's list has it.
     const target = call.name === "team" ? teamTarget(args, details) : undefined;
     const subject = target ? [target, words.subject].filter(Boolean).join(" · ") : words.subject;
     // Counted from everything once it is loaded: a long write's lines, a long edit's whole diff.
+    const ownOutcome =
+        status === "done" && result && facts !== null ? own.outcome?.(facts) : undefined;
     const said =
         !compact &&
-        outcome({
-            call: full?.call ?? call,
-            result: full?.result ?? result,
-            details,
-            status,
-            approval,
-        });
-    const watch = call.name === "browser" && browserAvailable() && !store.state.browserOpen;
-    // What a call made shows under its line, as on today's cards: what it returned as images, an artifact, the browser.
-    // A lesson Pi saved, changed, or forgot: its state, and approving it where it happened.
-    const lesson =
-        call.name === "memory" &&
-        typeof details?.lesson === "string" &&
-        lessonCardAt(details.lesson, call.id) &&
-        memoryAvailable(conversationId)
-            ? details.lesson
-            : null;
-    const imagesUnder = result?.images > 0 && !imagesInside;
-    const answers =
-        call.name === "ask" && !result?.isError && Array.isArray(details?.answers)
-            ? details.answers
-            : null;
-    // An Antigravity run this call started or named: its run viewer, for the owner while the module is on.
-    const agyRun =
-        status === "done" && !result?.isError && agyViewer()
-            ? agyRunOfCall(call, resultText)
-            : undefined;
-    const extras = imagesUnder || artifact || watch || lesson || answers || agyRun;
+        (ownOutcome
+            ? { text: ownOutcome, tone: "" }
+            : outcome({
+                  call: full?.call ?? call,
+                  result: full?.result ?? result,
+                  details,
+                  status,
+                  approval,
+              }));
+    const session = conversationId ?? view.conversation?.id;
+    // Of this row alone, and of this call: a sealed one has no extras, so it keeps nothing of theirs.
+    const drafts = useContributionDrafts(session, `${locked ? "sealed" : "open"}:${call.id}`);
+    const { Extras, Beside } = stepExtras({
+        call,
+        entryId,
+        args,
+        result,
+        resultText,
+        details,
+        status,
+        conversationId: session,
+        open,
+        sealed: locked,
+        drafts,
+    });
+    const toggle = inSession(session, () => {
+        if (!open && status === "running") {
+            followOutput.current = true;
+        }
 
-    const line =
+        unrolled.current = open ? -Infinity : performance.now();
+        setOpen(!open);
+    });
+    const header = () =>
         !compact &&
         html`<div class="step-line">
             <button
                 class="step-head"
                 data-part="step-head"
                 aria-expanded=${open}
-                onClick=${() => {
-                    if (!open && status === "running") {
-                        followOutput.current = true;
-                    }
-
-                    unrolled.current = open ? -Infinity : performance.now();
-                    setOpen(!open);
-                }}
+                onClick=${toggle}
             >
                 <${StepMark} status=${status} kind=${call.name === "subagent" ? "agent" : ""} />
                 <span class="step-label" data-part="step-label">${label}</span>
@@ -1033,17 +1080,90 @@ function ToolStep({
                     </span>`
                 }
             </button>
-            ${
-                child !== undefined &&
-                html`<button
-                    class="step-open"
-                    title=${`Open ${args.name ?? "the subagent"}`}
-                    onClick=${() => openSubagent(child)}
-                >
-                    Open →
-                </button>`
-            }
+            ${Beside?.()}
         </div>`;
+
+    // This deliberately simple reader is independent of all views, including the point owner. It also backs the
+    // original result mount of an extension's own pocket.toolCall component.
+    const raw = () => html`<div class="step-parts">
+        ${
+            (parts.OpenFile || parts.CopyInput || parts.CopyOutput) &&
+            html`<div class="step-toolbar">
+                ${parts.OpenFile?.()}${parts.CopyInput?.()}${parts.CopyOutput?.()}
+            </div>`
+        }
+        ${parts.Images?.()}
+        ${parts.Command && html`<pre class="cmd">${call.name === "bash" ? "$ " : ""}${parts.Command()}</pre>`}
+        ${parts.Arguments && html`<pre class="output">${parts.Arguments()}</pre>`}
+        ${parts.Content?.()}${parts.Diff?.()}
+        ${parts.Edits && html`<pre class="output">${parts.Edits()}</pre>`}
+        ${parts.Note && html`<div class="tool-note">${parts.Note()}</div>`}
+        ${parts.Calls?.()}${parts.Sources?.()}${parts.Output?.()}${parts.Load?.()}
+    </div>`;
+    const resultView = own?.draw && open ? () => own.draw({ call: facts, load }, raw) : undefined;
+    const body = () =>
+        open &&
+        html`<div class=${`step-body ${unrolling(unrolled)}`} data-part="step-detail">
+            ${resultView && !plain ? resultView() : raw()}
+        </div>`;
+    const bare = (part) => html`
+        ${part !== "Body" && header()}
+        ${!part && Extras?.()}
+        ${part !== "Header" && body()}
+    `;
+    const installed = (part) => renderDefault(point, () => bare(part), describe(part));
+
+    const describe =
+        (part = null) =>
+        () => {
+            const head = !compact && part !== "Body";
+            const detail = open && part !== "Header";
+            const extras = !part && Extras;
+
+            return {
+                model: {
+                    conversationId: session,
+                    id: call.id,
+                    tool: call.name,
+                    state: status,
+                    open,
+                    opening: open && unrolling(unrolled) !== "",
+                    compact: Boolean(compact),
+                    part,
+                    tone: said?.tone ?? "",
+                    changes: said?.counts ? Object.freeze({ ...said.counts }) : null,
+                },
+                reader:
+                    !part && custom
+                        ? transcriptReader(point, session, { call, result, slot, entryId })
+                        : undefined,
+                actions: { toggle, open: inSession(session, () => setOpen(true)) },
+                parts: {
+                    ...(head && {
+                        Label: () => label,
+                        Subject: () => subject,
+                        ...(said && { Outcome: () => said.text }),
+                        ...(Beside && { Beside }),
+                        ...(!part && { Header: () => installed("Header") }),
+                    }),
+                    ...(detail && {
+                        ...parts,
+                        Raw: raw,
+                        ...(resultView && { Result: resultView }),
+                        ...(!part && { Body: () => installed("Body") }),
+                    }),
+                    ...(extras && { Extras }),
+                },
+                required: [
+                    ...(head ? [["Label", "Header"]] : []),
+                    ...(head && Beside ? [["Beside", "Header"]] : []),
+                    ...(extras ? ["Extras"] : []),
+                    ...(detail && parts.Output ? [["Body", "Raw", "Result", "Output"]] : []),
+                ],
+            };
+        };
+
+    const content = sealed || plain ? bare() : renderView(point, () => bare(), describe());
 
     return html`<div
         class=${`step ${open ? "open" : ""} ${motion.current}`}
@@ -1051,8 +1171,10 @@ function ToolStep({
         data-state=${CALL_STATES[status]}
         data-status=${status}
         data-call-id=${call.id}
+        onFocusIn=${onUse}
+        onClick=${onUse}
     >
-        ${line}
+        ${content}
         ${
             decision &&
             html`<div
@@ -1063,84 +1185,20 @@ function ToolStep({
             </div>`
         }
         ${
-            extras &&
-            html`<div class="step-extras" data-part="step-detail">
-                ${answers && html`<${AskAnswers} answers=${answers} />`}
-                ${
-                    lesson &&
-                    html`<${LessonCall} lessonId=${lesson} conversationId=${conversationId} />`
-                }
-                ${
-                    imagesUnder &&
-                    html`<${EntryImages}
-                        entryId=${result.id}
-                        count=${result.images}
-                        label=${`${call.name} image`}
-                    />`
-                }
-                ${
-                    artifactType === "svg" &&
-                    html`<button
-                        class="artifact-preview"
-                        type="button"
-                        onClick=${() => openSheet({ type: "image", src: artifactSrc, alt: artifact.title })}
-                    >
-                        <img
-                            src=${artifactSrc}
-                            alt=${artifact.title}
-                            loading="lazy"
-                            decoding="async"
-                        />
-                    </button>`
-                }
-                ${
-                    artifact &&
-                    html`<button
-                        class="artifact-link"
-                        onClick=${() => openSheet({ type: "viewer", id: artifact.id, version: artifact.version })}
-                    >
-                        Open ${artifact.title} · version ${artifact.version} →
-                    </button>`
-                }
-                ${
-                    agyRun &&
-                    html`<button
-                        class="artifact-link"
-                        data-part="watch-agy-run"
-                        onClick=${() => openAgyRun(conversationId ?? view.conversation?.id, agyRun)}
-                    >
-                        ${call.args?.action === "start" ? "Watch run" : "Open run"} ${agyRun} →
-                    </button>`
-                }
-                ${
-                    watch &&
-                    html`<button class="artifact-link" onClick=${() => setBrowserOpen(true)}>
-                        Watch in the browser${details?.address ? ` · ${details.address}` : ""} →
-                    </button>`
-                }
-            </div>`
+            (custom || (open && own?.draw)) &&
+            html`<button
+            type="button"
+            class="link small step-plain"
+            onClick=${() => {
+                setPlainFor(plain ? null : provider);
+                setOpen(true);
+            }}
+        >
+            ${plain ? "Show result" : "Show input and output"}
+        </button>`
         }
-        ${body}
     </div>`;
 }
-
-/**
- * Which memory calls show a lesson's card. Pi can name one lesson in several calls (it saves it, then changes it), and
- * each call shows the lesson as it is now: by default (`newestOnly` false) every one does, and any of them approves it.
- * Set `newestOnly` to true to show it at the newest call that names it alone, folded or open.
- */
-export const LESSON_CARDS = { newestOnly: false };
-/** Each lesson's newest call in the transcript shown, by the lesson's id: `Transcript` fills it from the results. */
-let newestLessonCall = new Map();
-
-/** Set `newestLessonCall`, which only this module can write: `Transcript` fills it from the results. */
-export function setNewestLessonCall(map) {
-    newestLessonCall = map;
-}
-
-/** Whether call `callId` shows the card of `lesson`. */
-const lessonCardAt = (lesson, callId) =>
-    !LESSON_CARDS.newestOnly || newestLessonCall.get(lesson) === callId;
 
 /** Groups opened or closed by hand, per conversation and group, for as long as the page is open. */
 const openedGroups = new Map();
@@ -1168,6 +1226,7 @@ document.addEventListener("pocket:reveal-call", (event) => {
     revealingCall = {
         entryId: detail.entryId ?? null,
         callId: detail.callId ?? null,
+        groupId: detail.groupId,
         at: Date.now(),
     };
 
@@ -1177,9 +1236,10 @@ document.addEventListener("pocket:reveal-call", (event) => {
 });
 
 /** Whether an activity group owns the answer or tool call named by a `pocket:reveal-call` event. */
-const matchesRevealCall = (item, detail) =>
+const matchesRevealCall = (item, detail, id) =>
     Boolean(
         detail &&
+        (detail.groupId == null || detail.groupId === id) &&
         ((detail.entryId !== undefined &&
             detail.entryId !== null &&
             item.anchors.includes(detail.entryId)) ||
@@ -1190,49 +1250,19 @@ const matchesRevealCall = (item, detail) =>
     );
 /** When this page first saw a group that began before any of its entries was stored: the start of its clock. */
 const groupSeen = new Map();
-/** Where a group's clock stood when it last ticked: the end of a group whose stored times do not say. */
-const groupTicked = new Map();
-
-/**
- * How long a group took, from when its first answer began to its last result; ticking while it is live, without
- * drawing the group again. A group whose stored times do not say how long (a thought, then words) keeps what its clock
- * showed, or shows nothing.
- */
-function GroupTime({ id, start, end, live }) {
-    const [, tick] = useState(0);
-
-    useEffect(() => {
-        if (!live) {
-            return;
-        }
-
-        const timer = setInterval(() => tick((n) => n + 1), 1000);
-
-        return () => clearInterval(timer);
-    }, [live]);
-
-    if (start === undefined) {
-        return null;
-    }
-
-    let until = end;
-
-    if (live) {
-        until = Date.now();
-        keep(groupTicked, id, until);
-    } else if (!(until > start)) {
-        until = groupTicked.get(id);
-    }
-
-    if (until === undefined || !Number.isFinite(until) || until < start) {
-        return null;
-    }
-
-    return html`<span class=${`activity-time ${live ? "live" : ""}`}>${formatDuration(until - start)}</span>`;
-}
 
 function ChangeCounts({ counts }) {
     return html`<span class="ok">+${counts.added}</span>${" "}<span class="err">−${counts.removed}</span>`;
+}
+
+// Only groups with a lesson need this subscription. A chosen view waits while its status is unknown or pending.
+function LessonActivity({ conversationId, lessons, installed, draw }) {
+    const data = useMemory(conversationId);
+
+    return !data ||
+        data.lessons.some((item) => lessons.includes(item.id) && (item.pending || item.proposal))
+        ? installed()
+        : draw();
 }
 
 function singleEdit(call, result, decisions) {
@@ -1257,9 +1287,41 @@ function singleEdit(call, result, decisions) {
     return typeof diff === "string" && diff && !DIFF_CLIPPED.test(diff) ? diffCounts(diff) : null;
 }
 
+/** A group while no module draws it: a button with its words, and the steps in their order. */
+function plainActivity({ model, actions: act, parts }) {
+    const { failed, hidden, items, open, part } = model;
+
+    return html`
+        ${
+            part !== "Timeline" &&
+            html`<button
+                key="head"
+                class="activity-head"
+                data-part="activity-head"
+                aria-expanded=${open}
+                onClick=${act.toggle}
+            >
+                ${parts.Summary()} ${failed > 0 && `${failed} failed`} ${parts.Badge()}
+            </button>`
+        }
+        ${part === null && [parts.Skills(), parts.Lessons()]}
+        ${
+            part !== "Header" &&
+            open &&
+            html`<div key="steps" class="timeline" data-part="timeline">
+                ${
+                    hidden > 0 &&
+                    html`<button class="link" onClick=${act.earlier}>Show earlier steps</button>`
+                }
+                ${items.map((name) => html`<${Fragment} key=${name}>${parts[name]()}<//>`)}
+            </div>`
+        }
+    `;
+}
+
 /**
- * Pi's thinking and tool calls between two of its words, as one line: what they did, and how long they took. It opens
- * into a timeline, a line per call, each drawn again only when what it shows changes. Open while it is live or in the
+ * Pi's thinking and tool calls between two of its words, for the `activity` view: whether they show, what a view may
+ * know of them, and a mount for each, drawn again only when what it shows changes. Open while it is live or in the
  * newest turn, closed before, unless opened or closed by hand. A single finished edit and a command repeated on its
  * approval card start folded, as does every group with Appearance's Keep activity folded.
  */
@@ -1281,16 +1343,26 @@ export function ActivityGroup({
     // Only a group opened by hand gets the disclosure transition.
     const unrolled = useRef(-Infinity);
 
-    if (
-        (revealing.entryId !== null &&
-            Date.now() - revealing.at < 2000 &&
-            item.anchors.includes(revealing.entryId)) ||
-        (revealingCall.callId !== null &&
-            Date.now() - revealingCall.at < 2000 &&
-            matchesRevealCall(item, revealingCall))
-    ) {
-        keep(openedGroups, id, true);
+    // A jump can precede this mount. Find and citations need the real timeline even in a summary-only view.
+    // A scoped request from the view itself opens its own Timeline instead.
+    const jumped = useRef(null);
+
+    const reveal = (target) => {
+        jumped.current = target;
+        keep(openedGroups, id, !target.groupId && hasView("activity") ? "reveal" : true);
         keep(wholeGroups, id, true);
+    };
+
+    const jump = revealingCall.at > revealing.at ? revealingCall : revealing;
+
+    if (
+        jumped.current !== jump &&
+        Date.now() - jump.at < 2000 &&
+        (jump === revealing
+            ? item.anchors.includes(jump.entryId)
+            : matchesRevealCall(item, jump, id))
+    ) {
+        reveal(jump);
     }
 
     const all = item.before.length === 0 ? item.steps : [...item.before, ...item.steps];
@@ -1299,12 +1371,12 @@ export function ActivityGroup({
     const decisions = store.state.view.decisions;
     const counts = useMemo(() => singleEdit(call, result, decisions), [call, result, decisions]);
     // A result must not replace a live step while someone is using it.
-    const usingTimeline = useRef(false);
-    const compact = Boolean(counts && !usingTimeline.current && !live);
-    const keepTimeline =
+    const using = useRef(false);
+    const compact = Boolean(counts && !using.current && !live);
+    const onUse =
         call?.name === "edit" && !compact
             ? () => {
-                  usingTimeline.current = true;
+                  using.current = true;
               }
             : undefined;
     const duplicate =
@@ -1335,7 +1407,7 @@ export function ActivityGroup({
     // Folded, an opened one does.
     const words = prefs().showThinking === "open";
     const open = activityOpen({
-        chosen: openedGroups.get(id),
+        chosen: openedGroups.get(id) === "reveal" ? true : openedGroups.get(id),
         lone: lone && {
             partial: lone.block.partial,
             streaming: lone.streaming,
@@ -1404,12 +1476,6 @@ export function ActivityGroup({
     const end = times.length === 0 ? undefined : fromServer(Math.max(...times));
     const thinking =
         live && item.steps.at(-1).streaming && item.steps.at(-1).block.type === "thinking";
-    // The steps' names, as the timeline draws them (below).
-    const keys = new Set();
-    // Begun in rows not shown, it goes on from their last call: a thought keeps its name when they show.
-    const earlier = item.before.findLast((step) => step.block.type === "toolCall");
-    let lastCall = earlier ? `c:${earlier.block.id || "#"}` : "start";
-    let thoughts = 0;
     // A jump to one of its answers (Find, a pin, Changes, citation) opens it: `jumpToEntry` says which.
     const anchors = item.anchors.join();
     const callIds = item.steps
@@ -1419,35 +1485,355 @@ export function ActivityGroup({
     // The steps not drawn yet, the oldest: each still names the steps after it (below), so keys stay as they were.
     const hidden = wholeGroups.get(id) ? 0 : Math.max(0, item.steps.length - GROUP_STEPS);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (anchors === "" && callIds === "") {
             return;
         }
 
-        const reveal = (event) => {
+        const revealEntry = (event) => {
             if (item.anchors.includes(event.detail)) {
-                keep(openedGroups, id, true);
-                keep(wholeGroups, id, true);
+                reveal(revealing);
                 redraw((n) => n + 1);
             }
         };
 
         const revealCall = (event) => {
-            if (matchesRevealCall(item, event.detail)) {
-                keep(openedGroups, id, true);
-                keep(wholeGroups, id, true);
+            if (matchesRevealCall(item, event.detail, id)) {
+                reveal(revealingCall);
                 redraw((n) => n + 1);
             }
         };
 
-        document.addEventListener("pocket:reveal", reveal);
+        document.addEventListener("pocket:reveal", revealEntry);
         document.addEventListener("pocket:reveal-call", revealCall);
 
         return () => {
-            document.removeEventListener("pocket:reveal", reveal);
+            document.removeEventListener("pocket:reveal", revealEntry);
             document.removeEventListener("pocket:reveal-call", revealCall);
         };
     }, [anchors, callIds, id]);
+
+    const toggle = () => {
+        unrolled.current = open ? -Infinity : performance.now();
+        keep(openedGroups, id, !open);
+
+        // A waiting lesson or a failed step shows right away, even when hidden above the fold.
+        if (
+            !open &&
+            (lessonAt.some((each) => each.index < hidden) ||
+                item.steps.some((step, index) => index < hidden && isFailedStep(step)))
+        ) {
+            keep(wholeGroups, id, true);
+        }
+
+        redraw((n) => n + 1);
+    };
+
+    const editing = compact || failedEdit;
+    // The app's words for the group, and what waits in it. They can quote a path or an extension: a mount, not a fact.
+    const summary = () =>
+        editing
+            ? html`<span class="activity-summary edit-summary" title=${call.args.path}>
+                  ${failedEdit ? "Edit" : "Edited"}
+                  <span class="edit-path" dir="rtl"><bdi dir="ltr">${call.args.path}</bdi></span>
+              </span>`
+            : html`<span class="activity-summary">
+                  ${duplicate ? "Pending command" : activitySummary(all, thinking, slots, approvals)}
+              </span>`;
+    const lessonsAs = (badge) => () =>
+        lessons.length > 0 &&
+        lessonBadge === badge &&
+        html`<${FoldedLessons}
+            lessonIds=${lessons}
+            conversationId=${conversationId}
+            badge=${badge}
+        />`;
+    const skillLine = () =>
+        skills.length > 0 &&
+        html`<div class="activity-skills">
+            ${skills.map((name) => html`<span key=${name} class="chip">Loaded skill: ${name}</span>`)}
+        </div>`;
+
+    const stepRows = useMemo(createRows, []);
+
+    /** The steps that show, in order: the name of each one's mount. */
+    const showSteps = () => {
+        if (lone) {
+            const { block } = lone;
+
+            stepRows.row(
+                "t:start:0",
+                [block, "alone", prefs().showThinking, viewKey(THOUGHT)],
+                () => null,
+                () =>
+                    drawThought(
+                        {
+                            conversationId,
+                            block,
+                            label: lone.streaming ? "Thinking" : "Thought",
+                            streaming: lone.streaming,
+                            part: "Lone",
+                            open: true,
+                            words: () => block.text,
+                        },
+                        () =>
+                            html`<div class="thought-body">${block.redacted ? "" : block.text}</div>`,
+                    ),
+            );
+
+            return ["t:start:0"];
+        }
+
+        const names = new Set();
+        const shown = [];
+        // Begun in rows not shown, it goes on from their last call: a thought keeps its name when they show.
+        const earlier = item.before.findLast((step) => step.block.type === "toolCall");
+        let lastCall = earlier ? `c:${earlier.block.id || "#"}` : "start";
+        let thoughts = 0;
+
+        for (const [index, { block, entry, streaming, canRun }] of item.steps.entries()) {
+            const thought = block.type === "thinking";
+            // A call is named by its id, the same streamed and stored; a thought by the call before it. Not by place:
+            // earlier steps join the front when earlier messages show.
+            let name = thought ? `t:${lastCall}:${thoughts++}` : `c:${block.id || `#${index}`}`;
+
+            // A provider can use an id twice, or none.
+            if (names.has(name)) {
+                name = `${name}#${index}`;
+            }
+
+            names.add(name);
+
+            if (!thought) {
+                lastCall = name;
+                thoughts = 0;
+            }
+
+            if (index < hidden) {
+                continue;
+            }
+
+            const arriving = settledFor === conversationId && index >= item.steps.length - added;
+
+            shown.push(name);
+
+            if (thought) {
+                stepRows.row(
+                    name,
+                    [block, streaming, words, prefs().showThinking, viewKey(THOUGHT)],
+                    () => null,
+                    () => html`<${ThoughtStep}
+                        conversationId=${conversationId}
+                        block=${block}
+                        streaming=${streaming}
+                        words=${words}
+                        arriving=${arriving}
+                    />`,
+                );
+
+                continue;
+            }
+
+            const slot = slots.get(block.id);
+
+            stepRows.row(
+                name,
+                [
+                    block,
+                    entry,
+                    compact,
+                    canRun,
+                    busy,
+                    conversationId,
+                    ...callDeps(block, results, slots, approvals),
+                ],
+                () => null,
+                () => html`<${ToolStep}
+                    groupId=${id}
+                    compact=${compact}
+                    arriving=${arriving}
+                    call=${block}
+                    result=${results.get(block.id)}
+                    slot=${slot}
+                    approval=${waitingCall(slot, approvals)}
+                    entryId=${entry?.id}
+                    interrupted=${entry?.stopReason === "aborted" || entry?.stopReason === "error"}
+                    streaming=${entry === undefined}
+                    canRun=${canRun}
+                    busy=${busy}
+                    conversationId=${conversationId}
+                    onUse=${onUse}
+                />`,
+            );
+        }
+
+        return shown;
+    };
+
+    stepRows.begin();
+
+    const items = Object.freeze(open ? showSteps() : []);
+    const steps = [];
+    // Scoped to these visible steps. A file's name is a mount, never a path in the group's model.
+    const files = new Map();
+    const fileLabels = {};
+    const memory = [];
+    const custom = hasView("activity");
+    // What only the installed view may stand around: a jump's target, and what waits, was decided on, or was cut off.
+    let sealed = openedGroups.get(id) === "reveal" || Boolean(newest && approvals.length);
+
+    for (const [index, { block, entry, streaming, canRun }] of all.entries()) {
+        // The whole group supplies the ordinal, even when earlier steps are outside the visible window.
+        const key = `${item.key}:${index}`;
+        const shows = index >= item.before.length + hidden;
+
+        sealed ||= entry?.stopReason === "aborted" || entry?.stopReason === "error";
+
+        if (block.type === "thinking") {
+            if (shows) {
+                steps.push(activityStep(block, key, streaming ? "running" : "done"));
+            }
+
+            continue;
+        }
+
+        const result = results.get(block.id);
+        const slot = slots.get(block.id);
+        const decision = decisionOf(decisions, block, result);
+        const state = callStatus({
+            result,
+            slot,
+            decision,
+            approval: waitingCall(slot, approvals),
+            streaming: entry === undefined,
+            canRun,
+            busy,
+        });
+
+        if (
+            decision ||
+            state === "approval" ||
+            state === "stopped" ||
+            STOPPED.test(result?.text ?? "") ||
+            slot?.status === "pending" ||
+            slot?.status === "waiting"
+        ) {
+            sealed = true;
+
+            continue;
+        }
+
+        const lesson =
+            block.name === "memory" && (result?.details?.lesson ?? slot?.details?.lesson);
+
+        if (typeof lesson === "string" && memoryAvailable(conversationId)) {
+            memory.push(lesson);
+        }
+
+        if (shows) {
+            const path = block.args?.path;
+            let file;
+
+            if (
+                open &&
+                entry &&
+                !block.partial &&
+                !block.clipped?.path &&
+                ["read", "write", "edit"].includes(block.name) &&
+                typeof path === "string" &&
+                path
+            ) {
+                if (!files.has(path)) {
+                    const label = `file:${files.size}`;
+
+                    files.set(path, Object.freeze({ key: label, label }));
+                    fileLabels[label] = () => path.split(/[/\\]/).pop() || "File";
+                }
+
+                file = files.get(path);
+            }
+
+            steps.push(activityStep(block, key, state, file));
+        }
+    }
+
+    const act = {
+        toggle,
+        open(callId) {
+            if (
+                typeof callId !== "string" ||
+                store.state.conversationId !== conversationId ||
+                !steps.some((step) => step.id === callId)
+            ) {
+                return;
+            }
+
+            const matches = all.filter(
+                ({ block }) => block.type === "toolCall" && block.id === callId,
+            );
+
+            if (matches.length === 1) {
+                document.dispatchEvent(
+                    new CustomEvent("pocket:reveal-call", {
+                        detail: { groupId: id, entryId: matches[0].entry?.id, callId },
+                    }),
+                );
+            }
+        },
+        earlier() {
+            keep(wholeGroups, id, true);
+            redraw((n) => n + 1);
+        },
+    };
+    const model = {
+        conversationId,
+        key: item.key,
+        summary: summarize(all, thinking, true),
+        live,
+        thinking,
+        open,
+        opening: open && unrolling(unrolled) !== "",
+        count: all.length,
+        failed,
+        start: start ?? null,
+        end: !live && end > start ? end : null,
+        symbol: editing ? "edit" : item.steps.length > 1 ? "steps" : null,
+        changes: compact ? Object.freeze({ added: counts.added, removed: counts.removed }) : null,
+        hidden: open && !lone ? hidden : 0,
+        items,
+        steps: Object.freeze(steps),
+    };
+    const describe =
+        (part = null) =>
+        () => ({
+            model: { ...model, part },
+            actions: act,
+            steady: stepRows.mounts(),
+            parts: {
+                ...stepRows.mounts(),
+                ...fileLabels,
+                Summary: summary,
+                Badge: lessonsAs(true),
+                Skills: skillLine,
+                Lessons: lessonsAs(false),
+                Header: () => installed("Header"),
+                Timeline: () => installed("Timeline"),
+            },
+        });
+    const plain = (part) => () => plainActivity(describe(part)());
+    const installed = (part) => renderDefault("activity", plain(part), describe(part));
+    const draw = () => renderView("activity", plain(), describe());
+    const content = () =>
+        !custom || sealed
+            ? installed()
+            : memory.length
+              ? html`<${LessonActivity}
+                    conversationId=${conversationId}
+                    lessons=${memory}
+                    installed=${() => installed()}
+                    draw=${draw}
+                />`
+              : draw();
 
     return html`<div
         class=${`activity ${compact ? "single-edit" : ""} ${open ? "open" : ""} ${fresh ? "enter" : ""}`}
@@ -1457,168 +1843,7 @@ export function ActivityGroup({
         ${item.anchors.map(
             (entryId) => html`<span class="entry-anchor" id=${`entry-${entryId}`}></span>`,
         )}
-        <button
-            class="activity-head"
-            data-part="activity-head"
-            aria-expanded=${open}
-            onClick=${() => {
-                unrolled.current = open ? -Infinity : performance.now();
-                keep(openedGroups, id, !open);
-
-                // A waiting lesson or a failed step shows right away, even when hidden above the fold.
-                if (
-                    !open &&
-                    (lessonAt.some((each) => each.index < hidden) ||
-                        item.steps.some((step, index) => index < hidden && isFailedStep(step)))
-                ) {
-                    keep(wholeGroups, id, true);
-                }
-
-                redraw((n) => n + 1);
-            }}
-        >
-            <${Icon} name="chevron" size=${14} class="chev" part="activity-chevron" />
-            ${
-                compact || failedEdit
-                    ? html`<${Icon} name="diff" size=${19} class="activity-symbol edit-icon" />`
-                    : item.steps.length > 1 &&
-                      html`<${Icon}
-                          path="m3 7 9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4"
-                          size=${19}
-                          class="activity-symbol"
-                      />`
-            }
-            ${
-                compact || failedEdit
-                    ? html`<span class="activity-summary edit-summary" title=${call.args.path}>
-                          ${failedEdit ? "Edit" : "Edited"}
-                          <span class="edit-path" dir="rtl"><bdi dir="ltr">${call.args.path}</bdi></span>
-                      </span>`
-                    : html`<span class="activity-summary">
-                          ${duplicate ? "Pending command" : activitySummary(all, thinking, slots, approvals)}
-                      </span>`
-            }
-            ${compact && html`<span class="step-meta"><${ChangeCounts} counts=${counts} /></span>`}
-            ${failed > 0 && html`<span class="activity-failed">${failed} failed</span>`}
-            ${
-                lessons.length > 0 &&
-                lessonBadge &&
-                html`<${FoldedLessons}
-                    lessonIds=${lessons}
-                    conversationId=${conversationId}
-                    badge=${true}
-                />`
-            }
-            <${GroupTime} id=${id} start=${start} end=${end} live=${live} />
-        </button>
-        ${
-            skills.length > 0 &&
-            html`<div class="activity-skills">
-                ${skills.map((name) => html`<span key=${name} class="chip">Loaded skill: ${name}</span>`)}
-            </div>`
-        }
-        ${
-            lessons.length > 0 &&
-            !lessonBadge &&
-            html`<${FoldedLessons} lessonIds=${lessons} conversationId=${conversationId} />`
-        }
-        ${
-            open &&
-            lone &&
-            html`<div class=${`activity-thought ${unrolling(unrolled)}`}>
-                <div class="thought-body">${lone.block.text}</div>
-            </div>`
-        }
-        ${
-            open &&
-            !lone &&
-            html`<div
-                class=${`timeline ${unrolling(unrolled)}`}
-                data-part="timeline"
-                onFocusIn=${keepTimeline}
-                onClick=${keepTimeline}
-            >
-                ${
-                    hidden > 0 &&
-                    html`<button
-                        class="link timeline-earlier"
-                        data-part="timeline-earlier"
-                        onClick=${() => {
-                            keep(wholeGroups, id, true);
-                            redraw((n) => n + 1);
-                        }}
-                    >
-                        Show ${hidden} earlier ${hidden === 1 ? "step" : "steps"}
-                    </button>`
-                }
-                ${item.steps.map(({ block, entry, streaming, canRun }, index) => {
-                    const arriving =
-                        settledFor === conversationId && index >= item.steps.length - added;
-
-                    // A call is named by its id, the same streamed and stored; a thought by the call before it. Not by
-                    // place: earlier steps join the front when earlier messages show.
-                    if (block.type === "thinking") {
-                        const key = `t:${lastCall}:${thoughts++}`;
-
-                        return (
-                            index >= hidden &&
-                            html`<${Memo} key=${key} deps=${[block, streaming, words]}>
-                                <${ThoughtStep}
-                                    block=${block}
-                                    streaming=${streaming}
-                                    words=${words}
-                                    arriving=${arriving}
-                                />
-                            <//>`
-                        );
-                    }
-
-                    const slot = slots.get(block.id);
-                    const approval = waitingCall(slot, approvals);
-                    let key = `c:${block.id || `#${index}`}`;
-
-                    // A provider can use an id twice, or none.
-                    if (keys.has(key)) {
-                        key = `${key}#${index}`;
-                    }
-
-                    keys.add(key);
-                    lastCall = key;
-                    thoughts = 0;
-
-                    if (index < hidden) {
-                        return null;
-                    }
-
-                    return html`<${Memo}
-                        key=${key}
-                        deps=${[
-                            block,
-                            entry,
-                            compact,
-                            canRun,
-                            busy,
-                            conversationId,
-                            ...callDeps(block, results, slots, approvals),
-                        ]}
-                    >
-                        <${ToolStep}
-                            compact=${compact}
-                            arriving=${arriving}
-                            call=${block}
-                            result=${results.get(block.id)}
-                            slot=${slot}
-                            approval=${approval}
-                            entryId=${entry?.id}
-                            streaming=${entry === undefined}
-                            canRun=${canRun}
-                            busy=${busy}
-                            conversationId=${conversationId}
-                        />
-                    <//>`;
-                })}
-            </div>`
-        }
+        ${content()}
     </div>`;
 }
 
@@ -1634,6 +1859,7 @@ export function InlineRow({ item, results, slots, approvals, busy, conversationI
     const slot = slots.get(block.id);
     const approval = waitingCall(slot, approvals);
     const published =
+        isArtifactCall(block.name) &&
         result !== undefined &&
         !result.isError &&
         details?.inline === true &&
@@ -1649,6 +1875,7 @@ export function InlineRow({ item, results, slots, approvals, busy, conversationI
                 slot=${slot}
                 approval=${approval}
                 entryId=${entry?.id}
+                interrupted=${entry?.stopReason === "aborted" || entry?.stopReason === "error"}
                 streaming=${entry === undefined}
                 canRun=${canRun}
                 busy=${busy}
@@ -1658,6 +1885,13 @@ export function InlineRow({ item, results, slots, approvals, busy, conversationI
     </div>`;
 
     const widget = block.name === "widget";
+    // Only a server-projected surface can put a plugin's card here. Its result alone is not authority.
+    const { view } = store.state;
+    const legacy = block.name === "ui";
+    const surface =
+        view.conversation?.id === conversationId &&
+        block.id &&
+        surfaceOfCall(view.surfaces, block.id);
 
     return html`<div class="inline-row">
         ${item.anchors.map(
@@ -1672,11 +1906,14 @@ export function InlineRow({ item, results, slots, approvals, busy, conversationI
                       title=${details.title ?? details.id}
                       version=${details.version}
                   />`
-                : block.name === "ui" && !result?.isError
+                : (legacy || surface) &&
+                    !result?.isError &&
+                    !approval &&
+                    !STOPPED.test(result?.text ?? "")
                   ? html`<${SurfaceCard}
                         conversationId=${conversationId}
                         callId=${block.id}
-                        details=${details}
+                        details=${legacy ? details : undefined}
                         fallback=${step}
                     />`
                   : step
@@ -1780,30 +2017,14 @@ export function callDeps(block, results, slots, approvals) {
         }
     }
 
-    if (isArtifactCall(block.name)) {
-        deps.push((view.artifacts ?? []).map((each) => `${each.id}:${each.type}`).join());
-    }
+    deps.push(
+        store.state.extensionsRev,
+        viewKey(`pocket-transcript.tool/${block.name}`),
+        ...extraDeps(block, results.get(block.id)),
+    );
 
     if (block.name === "subagent") {
         deps.push(agentsKey(view));
-    }
-
-    // The link to an Antigravity run's viewer shows once the antigravity module has loaded.
-    if (block.name === "antigravity") {
-        deps.push(agyViewer());
-    }
-
-    // With `LESSON_CARDS.newestOnly`, a later call that names the same lesson takes its card away.
-    if (block.name === "memory") {
-        deps.push(
-            LESSON_CARDS.newestOnly,
-            LESSON_CARDS.newestOnly && newestLessonCall.get(results.get(block.id)?.details?.lesson),
-        );
-    }
-
-    // Whether the browser is there to watch (`browserAvailable`), and open already.
-    if (block.name === "browser") {
-        deps.push(store.state.browserOpen, store.state.server);
     }
 
     return deps;

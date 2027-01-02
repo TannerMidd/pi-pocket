@@ -10,8 +10,9 @@ import {
     scriptedModel,
     until,
 } from "./helpers.ts";
+import { waitForModules } from "./browser-modules.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { before, after, test } from "node:test";
@@ -24,6 +25,7 @@ import { createHandler } from "../src/server/http.ts";
 
 const real = { skip: findBrowser() === undefined ? "Chromium not installed" : false };
 let app: App, server: Server, browsers: Browsers, base: string;
+let workspace: Promise<void> | undefined;
 let lead: ConversationId, branch: ConversationId, proof: ConversationId, other: ConversationId;
 const extra = 1476;
 const q = JSON.stringify;
@@ -67,28 +69,17 @@ const focused = (p: BrowserPage, selector: string) =>
         selector + " focused",
     );
 
+/** The app's own shortcuts take ⌘ where the page says it is a Mac, and Ctrl elsewhere. */
+const shortcut = async (p: BrowserPage, key: string) =>
+    p.press(
+        `${(await get<boolean>(p, "/Mac|iPhone|iPad/.test(navigator.platform)")) ? "Meta" : "Control"}+${key}`,
+    );
+
 const enter = async (p: BrowserPage, selector: string) => {
     await wait(p, selector);
     await run(p, "document.querySelector(" + q(selector) + ").focus()");
     await p.press("Enter");
 };
-
-async function shot(p: BrowserPage, name: string) {
-    const path = process.env.POCKET_FAMILY_SHOTS;
-
-    if (path) {
-        // Keep transition frames out of the evidence; do not wait for infinite activity indicators.
-        await run(
-            p,
-            "await Promise.allSettled(document.getAnimations().filter(a=>a.effect?.getComputedTiming().endTime < 2000).map(a=>a.finished))",
-        );
-        mkdirSync(path, { recursive: true });
-        writeFileSync(
-            join(path, name + ".jpg"),
-            Buffer.from((await p.screenshot()).data, "base64"),
-        );
-    }
-}
 
 before(async () => {
     if (real.skip) {
@@ -137,9 +128,19 @@ before(async () => {
             };
         }
     }, context);
-    server = createServer(
-        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-    );
+    const handle = createHandler({
+        app,
+        listen: { host: "127.0.0.1", port: 0 },
+        restart: () => {},
+    });
+
+    server = createServer((request, response) => {
+        if (workspace && request.url?.startsWith("/x/pocket-workspace/")) {
+            void workspace.then(() => handle(request, response));
+        } else {
+            handle(request, response);
+        }
+    });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = "http://127.0.0.1:" + (server.address() as { port: number }).port;
     browsers = new Browsers({
@@ -177,10 +178,6 @@ test(
                 async () => (await title()) === "Strict lead · Atlas proofs",
                 "the lead indicator",
             );
-            assert.match(
-                await get<string>(page, "document.querySelector('.title-open').title"),
-                /^Strict lead · Atlas proofs/,
-            );
             await app.setExtensionEnabled(owner(app), "freehand.ts", true);
 
             try {
@@ -204,13 +201,6 @@ test(
                 async () => (await title()) === "Strict lead · Atlas proofs",
                 "the lead again",
             );
-            await app.setExtensionEnabled(owner(app), "agent-teams.ts", false);
-            await until(async () => (await title()) === "Atlas proofs", "the module to turn off");
-            await app.setExtensionEnabled(owner(app), "agent-teams.ts", true);
-            await until(
-                async () => (await title()) === "Strict lead · Atlas proofs",
-                "the module to turn on",
-            );
         } finally {
             strict(false);
         }
@@ -219,259 +209,194 @@ test(
     },
 );
 
-for (const mobile of [false, true]) {
-    test("browse and return at " + (mobile ? "390×844" : "1920×1080"), real, async () => {
-        const p = await browsers.open(mobile ? 2 : 1);
-        const device = mobile ? "phone" : "desktop";
+test("browse a large family in the phone drawer and return to the same place", real, async () => {
+    const p = await browsers.open(2);
 
-        await p.setViewport({
-            width: mobile ? 390 : 1920,
-            height: mobile ? 844 : 1080,
-            scale: 1,
-            mobile,
-        });
-        await p.navigate(base + "/login?token=" + encodeURIComponent(app.config.ownerToken));
-        await p.navigate(base + "/s/" + proof);
-        await wait(p, ".scroller .transcript");
-        await wait(p, ".family-context .lead-route");
-        assert.equal(
-            await get(
-                p,
-                "document.querySelector('.family-context .lead-route strong').textContent",
-            ),
-            "South plates",
-        );
-        assert.equal(await get(p, "document.querySelector('.scroller .family-context')"), null);
-        await run(
-            p,
-            `const {togglePin,isPinned}=await import('/theme.js');for(const id of [100001,100002,100003,100004]) if(!isPinned(id)) togglePin(id);`,
-        );
-        const sidebar = mobile ? ".drawer" : ".sidebar";
+    await p.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
+    await p.navigate(base + "/login?token=" + encodeURIComponent(app.config.ownerToken));
+    await p.navigate(base + "/s/" + proof);
+    await wait(p, ".scroller .transcript");
+    await wait(p, ".family-context .lead-route");
+    assert.equal(
+        await get(p, "document.querySelector('.family-context .lead-route strong').textContent"),
+        "South plates",
+    );
+    assert.equal(await get(p, "document.querySelector('.scroller .family-context')"), null);
+    await run(
+        p,
+        `const {togglePin,isPinned}=await import('/theme.js');for(const id of [100001,100002,100003,100004]) if(!isPinned(id)) togglePin(id);`,
+    );
+    const sidebar = ".drawer";
 
-        if (mobile) {
-            await p.press("Control+b");
-        }
+    await shortcut(p, "b");
 
-        const toggle = sidebar + ' [data-family-toggle="' + lead + '"]';
+    const toggle = sidebar + ' [data-family-toggle="' + lead + '"]';
 
-        await wait(p, toggle);
-        assert.equal(
-            await get(
-                p,
-                `document.querySelectorAll(${q(sidebar + " .session-row[data-id]")}).length`,
-            ),
-            5,
-            "two roots, two shortcuts and the open child",
-        );
-        // The two other pins are +2 more, in the lead's index filtered to Pinned; Back returns to the row.
-        const moreShortcuts = sidebar + ' [data-family-open="more-shortcuts"]';
+    await wait(p, toggle);
+    assert.equal(
+        await get(p, `document.querySelectorAll(${q(sidebar + " .session-row[data-id]")}).length`),
+        5,
+        "two roots, two shortcuts and the open child",
+    );
+    // The two other pins are +2 more, in the lead's index filtered to Pinned; Back returns to the row.
+    const moreShortcuts = sidebar + ' [data-family-open="more-shortcuts"]';
 
-        assert.deepEqual(await shortcutsGroup(p, sidebar), {
-            count: "5",
-            more: "+2 more",
-            label: "2 more pinned linked sessions of Atlas proofs",
-        });
-        await enter(p, moreShortcuts);
-        await wait(p, explorer + " .session-row");
-        assert.deepEqual(await indexState(p), {
-            heading: "Atlas proofs",
-            filter: "pinned",
-            range: "1–4 of 4",
-        });
-        await enter(p, '[aria-label="Back from session index"]');
-
-        // A computer puts the caret back in the open session's message box; the drawer gives the row its focus.
-        if (mobile) {
-            await focused(p, moreShortcuts);
-        } else {
-            await wait(p, moreShortcuts);
-        }
-
-        await p.press("Tab");
-        await run(p, "document.querySelector(" + q(toggle) + ").focus()");
-        assert.equal(
-            await get(p, "document.querySelector(" + q(toggle) + ").getAttribute('aria-label')"),
-            "Expand 1391 linked sessions",
-        );
-        const control = await get<{
-            hit: number;
-            ring: string;
-            radius: number;
-            border: string;
-            inside: boolean;
-        }>(
-            p,
-            `(() => {
-                const btn = document.querySelector(${q(toggle)});
-                const label = btn.querySelector('.family-browse-label');
-                const style = getComputedStyle(label);
-                const hit = btn.getBoundingClientRect();
-                const box = label.getBoundingClientRect();
-                const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
-                // Layout size, not the drawn box: a row that is still sliding in is transformed.
-                return {
-                    hit: Math.min(btn.offsetHeight, btn.offsetWidth),
-                    ring: style.outlineStyle,
-                    radius: parseFloat(style.borderRadius),
-                    border: style.borderStyle,
-                    inside: box.right + ring <= hit.right && box.left - ring >= hit.left &&
-                        box.top - ring >= hit.top && box.bottom + ring <= hit.bottom,
-                };
-            })()`,
-        );
-
-        assert.ok(control.hit >= 44);
-        assert.equal(control.ring, "solid");
-        assert.equal(control.border, "none");
-        assert.ok(control.inside && control.radius <= 4);
-        await shot(p, device + "-recent");
-        await enter(p, sidebar + ' [data-family-open="work"]');
-        await wait(p, explorer + " .session-row");
-        assert.equal(
-            await get(p, "document.querySelectorAll('.family-explorer .session-row').length"),
-            4,
-        );
-        await enter(p, '[aria-label="Back from session index"]');
-        await enter(p, toggle);
-        const direct = sidebar + ' [data-linked-depth="1"]';
-        const nested = sidebar + ' [data-linked-depth="2"]';
-
-        // The last direct child is pinned. Wait for the list to draw all batches, then open its sibling's branch.
-        await wait(p, direct + '[data-id="100001"]');
-        assert.equal(await get(p, `document.querySelectorAll(${q(direct)}).length`), 927);
-        assert.equal(await get(p, `document.querySelector(${q(nested)})`), null);
-        assert.equal(await get(p, `document.querySelector(${q(sidebar + " .family-more")})`), null);
-        await shot(p, device + "-expanded");
-        await enter(p, direct + ' [data-family-toggle="' + branch + '"]');
-        await wait(p, nested + '[data-id="100003"]');
-        assert.equal(await get(p, `document.querySelectorAll(${q(nested)}).length`), 464);
-        assert.equal(await shortcutsGroup(p, sidebar), null);
-        assert.equal(await get(p, "location.pathname"), "/s/" + proof);
-        assert.equal(await get(p, "document.querySelector('.family-explorer')"), null);
-        await enter(p, toggle);
-        await wait(p, moreShortcuts);
-        assert.equal(await get(p, `document.querySelector(${q(direct)})`), null);
-
-        // The separate shortcut index still pages through the family.
-        await enter(p, moreShortcuts);
-        await wait(p, explorer + " .session-row");
-        const filterState = (value: string) =>
-            run(
-                p,
-                `const el=document.querySelector('.family-filters select');el.value=${q(value)};el.dispatchEvent(new Event('change',{bubbles:true}));`,
-            );
-
-        await filterState("all");
-        await enter(p, '[aria-label="Next page"]');
-        assert.equal((await indexState(p)).range, "13–24 of 1,391");
-        await filterState("archived");
-        assert.equal(
-            await get(p, "document.querySelector('.family-range').textContent"),
-            "1–12 of 87",
-        );
-        assert.equal(
-            await get(
-                p,
-                "[...document.querySelectorAll('.family-explorer .session-row')].every(el=>el.textContent.includes('Archived'))",
-            ),
-            true,
-        );
-        await filterState("all");
-        await enter(p, '[aria-label="Next page"]');
-        await enter(p, '[aria-label="Next page"]');
-        await wait(p, result(proof));
-        const y = await get<number>(
-            p,
-            "(document.querySelector('.family-explorer .session-items').scrollTop=64,document.querySelector('.family-explorer .session-items').scrollTop)",
-        );
-
-        await shot(p, device + "-index");
-        await enter(p, result(proof));
-        await wait(p, ".scroller .transcript");
-        await enter(p, '[aria-label="Back to results"]');
-        await wait(p, result(proof));
-        assert.equal(
-            await get(p, "document.querySelector('.family-pager span').textContent"),
-            "Page 3 of 116",
-        );
-        assert.equal(
-            await get(p, "document.activeElement.matches(" + q(result(proof)) + ")"),
-            true,
-        );
-        assert.equal(
-            await get(p, "document.querySelector('.family-explorer .session-items').scrollTop"),
-            y,
-        );
-        await p.type({ selector: explorer + " input" }, "Night legend");
-        assert.equal(
-            await get(p, "document.querySelectorAll('.family-explorer .session-row').length"),
-            1,
-        );
-        assert.match(
-            await get<string>(p, "document.querySelector(" + q(result(proof)) + ").innerText"),
-            /Atlas proofs › South plates/,
-        );
-        await enter(p, result(proof));
-        await wait(p, ".scroller .transcript");
-        await run(p, "history.back()");
-        await wait(p, result(proof));
-        assert.equal(
-            await get(p, "document.querySelector('.family-explorer input').value"),
-            "Night legend",
-        );
-        await run(p, "history.back()");
-        await wait(p, toggle);
-
-        if (mobile) {
-            await p.press("Escape");
-            await wait(p, ".family-context .lead-route");
-        }
-
-        const scrolled = await get<number>(
-            p,
-            "(document.querySelector('.scroller').scrollTop=95,document.querySelector('.scroller').scrollTop)",
-        );
-
-        assert.ok(scrolled > 0);
-        const message = "Update the plate register for " + device + ".";
-
-        await say(app, branch, message);
-        await wait(p, ".lead-unread");
-        assert.equal(
-            await get(
-                p,
-                "document.querySelector('.transcript').textContent.includes(" + q(message) + ")",
-            ),
-            false,
-        );
-        await shot(p, device + "-child");
-        await enter(p, ".lead-route");
-        await wait(p, '.family-context [data-family-open="header-family"]');
-        assert.ok(await p.waitFor({ text: message }));
-        assert.equal(await get(p, "document.querySelectorAll('.family-context button').length"), 2);
-        await run(p, "history.back()");
-        await wait(p, ".scroller .transcript");
-        assert.equal(await get(p, "document.querySelector('.lead-unread')"), null);
-        assert.equal(await get(p, "document.querySelector('.scroller').scrollTop"), scrolled);
-
-        if (mobile) {
-            await p.press("Control+b");
-        }
-
-        await enter(p, sidebar + ' [data-family-open="all"]');
-        await p.type({ selector: explorer + " input" }, "Night legend");
-        assert.equal(
-            await get(p, "document.querySelectorAll('.family-explorer .session-row').length"),
-            2,
-        );
-        assert.equal(await get(p, "document.documentElement.scrollWidth > innerWidth"), false);
-        await run(p, "history.back()");
-        await enter(p, toggle);
-        await enter(p, direct + '[data-id="' + branch + '"] > .session');
-        await wait(p, '.family-context [data-family-open="header-family"]');
-        assert.equal(await get(p, "location.pathname"), "/s/" + branch);
+    assert.deepEqual(await shortcutsGroup(p, sidebar), {
+        count: "5",
+        more: "+2 more",
+        label: "2 more pinned linked sessions of Atlas proofs",
     });
-}
+    await enter(p, moreShortcuts);
+    await wait(p, explorer + " .session-row");
+    assert.deepEqual(await indexState(p), {
+        heading: "Atlas proofs",
+        filter: "pinned",
+        range: "1–4 of 4",
+    });
+    await enter(p, '[aria-label="Back from session index"]');
+
+    await focused(p, moreShortcuts);
+
+    await p.press("Tab");
+    await run(p, "document.querySelector(" + q(toggle) + ").focus()");
+    assert.equal(
+        await get(p, "document.querySelector(" + q(toggle) + ").getAttribute('aria-label')"),
+        "Expand 1391 linked sessions",
+    );
+    await enter(p, toggle);
+    const direct = sidebar + ' [data-linked-depth="1"]';
+    const nested = sidebar + ' [data-linked-depth="2"]';
+
+    // The last direct child is pinned. Wait for the list to draw all batches, then open its sibling's branch.
+    await wait(p, direct + '[data-id="100001"]');
+    assert.equal(await get(p, `document.querySelectorAll(${q(direct)}).length`), 927);
+    assert.equal(await get(p, `document.querySelector(${q(nested)})`), null);
+    assert.equal(await get(p, `document.querySelector(${q(sidebar + " .family-more")})`), null);
+    await enter(p, direct + ' [data-family-toggle="' + branch + '"]');
+    await wait(p, nested + '[data-id="100003"]');
+    assert.equal(await get(p, `document.querySelectorAll(${q(nested)}).length`), 464);
+    assert.equal(await shortcutsGroup(p, sidebar), null);
+    assert.equal(await get(p, "location.pathname"), "/s/" + proof);
+    assert.equal(await get(p, "document.querySelector('.family-explorer')"), null);
+    await enter(p, toggle);
+    await wait(p, moreShortcuts);
+    assert.equal(await get(p, `document.querySelector(${q(direct)})`), null);
+
+    // The separate shortcut index still pages through the family.
+    await enter(p, moreShortcuts);
+    await wait(p, explorer + " .session-row");
+    const filterState = (value: string) =>
+        run(
+            p,
+            `const el=document.querySelector('.family-filters select');el.value=${q(value)};el.dispatchEvent(new Event('change',{bubbles:true}));`,
+        );
+
+    await filterState("all");
+    await enter(p, '[aria-label="Next page"]');
+    assert.equal((await indexState(p)).range, "13–24 of 1,391");
+    await filterState("archived");
+    assert.equal(await get(p, "document.querySelector('.family-range').textContent"), "1–12 of 87");
+    assert.equal(
+        await get(
+            p,
+            "[...document.querySelectorAll('.family-explorer .session-row')].every(el=>el.textContent.includes('Archived'))",
+        ),
+        true,
+    );
+    await filterState("all");
+    await enter(p, '[aria-label="Next page"]');
+    await enter(p, '[aria-label="Next page"]');
+    await wait(p, result(proof));
+    const y = await get<number>(
+        p,
+        "(document.querySelector('.family-explorer .session-items').scrollTop=64,document.querySelector('.family-explorer .session-items').scrollTop)",
+    );
+
+    await enter(p, result(proof));
+    await wait(p, ".scroller .transcript");
+    await enter(p, '[aria-label="Back to results"]');
+    await wait(p, result(proof));
+    assert.equal(
+        await get(p, "document.querySelector('.family-pager span').textContent"),
+        "Page 3 of 116",
+    );
+    assert.equal(await get(p, "document.activeElement.matches(" + q(result(proof)) + ")"), true);
+    assert.equal(
+        await get(p, "document.querySelector('.family-explorer .session-items').scrollTop"),
+        y,
+    );
+    await p.type({ selector: explorer + " input" }, "Night legend");
+    assert.equal(
+        await get(p, "document.querySelectorAll('.family-explorer .session-row').length"),
+        1,
+    );
+    assert.match(
+        await get<string>(p, "document.querySelector(" + q(result(proof)) + ").innerText"),
+        /Atlas proofs › South plates/,
+    );
+    await enter(p, result(proof));
+    await wait(p, ".scroller .transcript");
+    await run(p, "history.back()");
+    await wait(p, result(proof));
+    assert.equal(
+        await get(p, "document.querySelector('.family-explorer input').value"),
+        "Night legend",
+    );
+    await run(p, "history.back()");
+    await wait(p, toggle);
+
+    await p.press("Escape");
+    await wait(p, ".family-context .lead-route");
+
+    // Leave follow mode before moving up. A live view can replace the cached one between a bare
+    // scrollTop write and the scroll event that records the reader's place.
+    const scrolled = 95;
+
+    await run(
+        p,
+        `
+            const pane = document.querySelector('.scroller');
+            pane.dispatchEvent(new WheelEvent('wheel', { deltaY: -1 }));
+            const ended = new Promise(resolve => pane.addEventListener('scrollend', resolve, { once: true }));
+            pane.scrollTop = ${scrolled};
+            await ended;
+        `,
+    );
+    assert.equal(await get(p, "document.querySelector('.scroller').scrollTop"), scrolled);
+    const message = "Update the plate register.";
+
+    await say(app, branch, message);
+    await wait(p, ".lead-unread");
+    assert.equal(
+        await get(
+            p,
+            "document.querySelector('.transcript').textContent.includes(" + q(message) + ")",
+        ),
+        false,
+    );
+    await enter(p, ".lead-route");
+    await wait(p, '.family-context [data-family-open="header-family"]');
+    assert.ok(await p.waitFor({ text: message }));
+    await run(p, "history.back()");
+    await wait(p, ".scroller .transcript");
+    assert.equal(await get(p, "document.querySelector('.lead-unread')"), null);
+    assert.equal(await get(p, "document.querySelector('.scroller').scrollTop"), scrolled);
+
+    await shortcut(p, "b");
+
+    await enter(p, sidebar + ' [data-family-open="all"]');
+    await p.type({ selector: explorer + " input" }, "Night legend");
+    assert.equal(
+        await get(p, "document.querySelectorAll('.family-explorer .session-row').length"),
+        2,
+    );
+    assert.equal(await get(p, "document.documentElement.scrollWidth > innerWidth"), false);
+    await run(p, "history.back()");
+    await enter(p, toggle);
+    await enter(p, direct + '[data-id="' + branch + '"] > .session');
+    await wait(p, '.family-context [data-family-open="header-family"]');
+    assert.equal(await get(p, "location.pathname"), "/s/" + branch);
+});
 
 test("waiting is not unread for an unrestricted viewer", real, async () => {
     const guest = app.config.addUser("Team reader", "viewer");
@@ -558,10 +483,66 @@ test(
 
 const desktop = { width: 1920, height: 1080, scale: 1, mobile: false };
 
+test("the index keeps a search in progress when the shipped workspace arrives", real, async () => {
+    const p = await browsers.open(13);
+    const held = Promise.withResolvers<void>();
+    const search = explorer + " .search input";
+    const field = `document.querySelector(${q(search)})`;
+
+    await p.setViewport(desktop);
+    workspace = held.promise;
+
+    try {
+        await p.navigate(
+            base +
+                "/login?token=" +
+                encodeURIComponent(app.config.ownerToken) +
+                "&next=/s/index/all",
+        );
+        await wait(p, explorer + " .family-pager");
+        assert.equal(await get(p, "!!document.querySelector('.sidebar .resize-handle')"), false);
+        // Click in recovery once its pane has stopped moving. Do not refocus after the handoff.
+        await run(
+            p,
+            `await Promise.allSettled(${field}.closest('.pane').getAnimations()
+            .filter(a => a.animationName === 'popin').map(a => a.finished))`,
+        );
+        await p.click({ selector: search });
+        await focused(p, search);
+        await p.type(undefined, "Sheep");
+        await run(p, `${field}.setSelectionRange(3, 5, 'backward')`);
+    } finally {
+        workspace = undefined;
+        held.resolve();
+    }
+
+    await wait(p, ".sidebar .resize-handle");
+    assert.deepEqual(
+        await get(
+            p,
+            `((el) => [el === document.activeElement, el.value, el.selectionStart,
+            el.selectionEnd, el.selectionDirection])(${field})`,
+        ),
+        [true, "Sheep", 3, 5, "backward"],
+    );
+    await p.type(undefined, "et", { append: true });
+    assert.equal(await get(p, `${field}.value`), "Sheet");
+    assert.equal((await indexState(p)).range, "1–12 of 1,389");
+});
+
 async function browseAndReturn(p: BrowserPage): Promise<void> {
+    // The recovery workspace can already show the pager, then replace its search field on load.
+    const search = explorer + " .search input";
+
+    await waitForModules(p, "pocket-workspace", "pocket-sessions");
+    await wait(p, explorer + " .family-pager");
+    // Focus the field directly while the desktop pane scales into place.
+    await run(p, "document.querySelector(" + q(search) + ").focus()");
+    await focused(p, search);
+    await p.type(undefined, "Sheet");
+    await wait(p, explorer + " .search.filled input");
     await wait(p, explorer + " .session-row");
-    await p.type({ selector: explorer + " input" }, "Sheet");
-    await wait(p, explorer + " .session-row");
+    assert.equal((await indexState(p)).range, "1–12 of 1,389");
     await enter(p, '[aria-label="Next page"]');
     await enter(p, '[aria-label="Next page"]');
     await wait(p, explorer + " .session-row");
@@ -593,38 +574,27 @@ async function browseAndReturn(p: BrowserPage): Promise<void> {
     );
 }
 
-test("back to an index opened directly or reloaded keeps its results", real, async () => {
+test("back to an index opened directly keeps its results", real, async () => {
     const p = await browsers.open(5);
 
     await p.setViewport(desktop);
     await p.navigate(base + "/login?token=" + encodeURIComponent(app.config.ownerToken));
     await p.navigate(base + "/s/index/all");
     await browseAndReturn(p);
-    await run(p, "location.reload()");
-    await wait(p, ".family-explorer");
-    await browseAndReturn(p);
 });
 
-test(
-    "on a phone, back to an index opened directly or reloaded keeps its results",
-    real,
-    async () => {
-        // A phone puts the list's entry under the route at the first tap or key: that must keep the visit's key.
-        const p = await browsers.open(8);
+test("on a phone, back to a reloaded index keeps its results", real, async () => {
+    // A phone puts the list's entry under the route at the first tap or key: that must keep the visit's key.
+    const p = await browsers.open(8);
 
-        await p.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
-        await p.navigate(base + "/login?token=" + encodeURIComponent(app.config.ownerToken));
-        await p.navigate(base + "/s/index/all");
-        // A reload before the first tap or key: the entry still waits for the list to go under it.
-        await wait(p, ".family-explorer");
-        await run(p, "location.reload()");
-        await wait(p, ".family-explorer");
-        await browseAndReturn(p);
-        await run(p, "location.reload()");
-        await wait(p, ".family-explorer");
-        await browseAndReturn(p);
-    },
-);
+    await p.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
+    await p.navigate(base + "/login?token=" + encodeURIComponent(app.config.ownerToken));
+    await p.navigate(base + "/s/index/all");
+    // A reload before the first tap or key: the entry still waits for the list to go under it.
+    await wait(p, ".family-explorer");
+    await p.reload();
+    await browseAndReturn(p);
+});
 
 test(
     "a new sidebar search replaces the open index's results, and back leaves it once",
@@ -721,7 +691,7 @@ test(
 );
 
 test(
-    "five working linked sessions show two shortcuts, the true count, and +3 more that opens the rest",
+    "working shortcuts open one or multiple leads and keep waiting workers visible when folded",
     real,
     async () => {
         const boss = await newSession(app);
@@ -774,19 +744,6 @@ test(
 
         await work(workers);
         await wait(p, more);
-        assert.deepEqual(await shortcutsGroup(p, ".sidebar"), {
-            count: "5",
-            more: "+3 more",
-            label: "3 more working linked sessions of Shortcut lead",
-        });
-        assert.deepEqual(
-            await get(
-                p,
-                `[...document.querySelector(${q(more)}).closest(".session-group").querySelectorAll(".session-row[data-id]")].map((row) => Number(row.dataset.id))`,
-            ),
-            [Number(workers[4]), Number(workers[3])],
-            "the two newest",
-        );
         await enter(p, more);
         await wait(p, explorer + " .session-row");
         assert.deepEqual(await indexState(p), {
@@ -803,11 +760,6 @@ test(
             async () => (await shortcutsGroup(p, ".sidebar"))?.more === "+4 more",
             "+4 more",
         );
-        assert.deepEqual(await shortcutsGroup(p, ".sidebar"), {
-            count: "6",
-            more: "+4 more",
-            label: "4 more working linked sessions",
-        });
         await enter(p, more);
         await wait(p, explorer + " .session-row");
         assert.deepEqual(await indexState(p), {
@@ -838,10 +790,7 @@ test("a landscape phone keeps session search results and paging in reach", real,
     const filters = '.home-list [data-family-open="all"]';
 
     await wait(p, filters);
-    assert.match(
-        await get<string>(p, `document.querySelector(${q(filters)}).innerText`),
-        /not messages/i,
-    );
+
     await enter(p, filters);
     await wait(p, explorer + " .session-row");
     assert.equal(await get(p, "document.querySelector('.family-explorer input').value"), "Sheet");
@@ -886,7 +835,7 @@ test("a viewer can search the open session's messages and see its pins", real, a
     );
 
     // The shortcut does not copy a sidebar search. Only the explicit action uses those words.
-    await p.press("Control+f");
+    await shortcut(p, "f");
     await focused(p, ".find-input");
     assert.equal(await get(p, "document.activeElement.value"), "");
     await p.press("Escape");

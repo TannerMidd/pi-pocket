@@ -1,6 +1,6 @@
 // The workspace itself: the picker, the toolbar, the modes, and what fills the room under them.
 import { openOf } from "./comments.js";
-import { createCanvas, frameUrl } from "./canvas.js";
+import { createCanvas } from "./canvas.js";
 import { designsOf, latestOf, siblingsOf } from "./data.js";
 import { clampSize, DEVICES, exportViewport, sizeOf } from "./devices.js";
 import { createPicker } from "./picker.js";
@@ -16,7 +16,7 @@ const SIDE = 900;
 const STACK = 560;
 
 export function createWorkspace(env) {
-    const { pocket, store, data, parts, app } = env;
+    const { pocket, store, data, parts, artifacts } = env;
     const { html, useEffect, useMemo, useRef, useState } = pocket;
     const { Ico, Popover, Segmented, useSize } = parts;
     const canvas = createCanvas(env);
@@ -56,34 +56,13 @@ export function createWorkspace(env) {
         return loaded[name] ?? null;
     }
 
-    /** Parts of the app's own state this reads: the session's artifacts, who the person is. Redraws only when they change. */
-    function useApp() {
+    /** The session's live list. A version can arrive before the server's list of groups and kinds. */
+    function useArtifacts(conversation) {
         const [, draw] = useState(0);
 
-        useEffect(() => {
-            let last = [app.state.view.artifacts, app.state.me, app.state.conversationId];
+        useEffect(() => artifacts.subscribe(() => draw((count) => count + 1)), []);
 
-            return app.subscribe((state) => {
-                const next = [state.view.artifacts, state.me, state.conversationId];
-
-                if (next.some((each, index) => each !== last[index])) {
-                    last = next;
-                    draw((count) => count + 1);
-                }
-            });
-        }, []);
-
-        return app.state;
-    }
-
-    /** The designs of the session, with the server's list of their groups and kinds. */
-    function useDesigns(appState, s) {
-        const ours = appState.conversationId === s.conversation;
-
-        return useMemo(
-            () => (ours ? designsOf(appState.view, s.listed) : []),
-            [ours, appState.view.artifacts, s.listed],
-        );
+        return artifacts.get(conversation);
     }
 
     // ─── Pop-ups ─────────────────────────────────────────────────────────────
@@ -275,7 +254,7 @@ export function createWorkspace(env) {
                 <${MenuItem}
                     icon="external"
                     label="Open in its own tab"
-                    href=${frameUrl(s.conversation, design.id, shown)}
+                    href=${artifacts.url(s.conversation, design.id, shown)}
                     onClick=${onClose}
                 />
             </div>
@@ -508,12 +487,23 @@ export function createWorkspace(env) {
         </div>`;
     }
 
+    // The same choice as the Size control. A deck uses the slide preset instead of desktop.
+    function deviceOf(s, deck, width) {
+        const chosen = resolveDevice(s.device, width);
+
+        return deck && chosen === "desktop"
+            ? "slide"
+            : !deck && chosen === "slide"
+              ? "desktop"
+              : chosen;
+    }
+
     function Workspace() {
         const s = useStore(pocket, store);
-        const appState = useApp();
+        const list = useArtifacts(s.conversation);
         const root = useRef(null);
         const { w: width } = useSize(root);
-        const designs = useDesigns(appState, s);
+        const designs = useMemo(() => designsOf(list, s.listed), [list, s.listed]);
         const design = designs.find((each) => each.id === s.artifact) ?? null;
         const docks = useLazy("docks", s.dock !== null);
         const views = useLazy(
@@ -525,9 +515,9 @@ export function createWorkspace(env) {
                 design?.kind === "deck",
         );
         const system = useLazy("system", s.view === "system");
-        const me = appState.me;
-        const canEdit = me?.role !== undefined && me.role !== "viewer";
-        const canShare = canEdit && me?.sessions === undefined;
+        const me = pocket.me();
+        const canEdit = env.canEdit();
+        const canShare = design?.shareable === true;
         const seen = useRef(null);
         const seenFor = useRef(null);
         const lastLatest = useRef({ id: null, version: 0 });
@@ -627,13 +617,7 @@ export function createWorkspace(env) {
 
         // A deck is shown at slide size by default, and a page is never shown at it.
         const deck = design?.kind === "deck" || s.deck !== null;
-        const chosen = resolveDevice(s.device, store.get().width || width);
-        const device =
-            deck && chosen === "desktop"
-                ? "slide"
-                : !deck && chosen === "slide"
-                  ? "desktop"
-                  : chosen;
+        const device = deviceOf(s, deck, store.get().width || width);
         const size = sizeOf(device, s.custom);
         const latest = design ? latestOf(design) : 1;
         const shown = design
@@ -716,7 +700,7 @@ export function createWorkspace(env) {
 
         if (!design) {
             return html`<div class="dsn" ref=${root} data-size=${env.sizeClass(s)}>
-                ${s.listed === null && appState.view.artifacts?.length > 0 ? html`<${pocket.Loader} label="Reading the designs" />` : html`<${Empty} canEdit=${canEdit} />`}
+                ${s.listed === null && list?.length > 0 ? html`<${pocket.Loader} label="Reading the designs" />` : html`<${Empty} canEdit=${canEdit} />`}
             </div>`;
         }
 
@@ -808,5 +792,12 @@ export function createWorkspace(env) {
         </div>`;
     }
 
-    return { Workspace };
+    function previewDevice() {
+        const s = store.get();
+        const design = s.view === "canvas" && !s.present && s.artifact && env.current();
+
+        return design ? deviceOf(s, design.kind === "deck" || s.deck !== null, s.width) : "none";
+    }
+
+    return { Workspace, previewDevice };
 }

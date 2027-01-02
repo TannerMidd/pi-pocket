@@ -3,7 +3,7 @@
 // written by hand, in this format:
 //
 // - a heading at level 2 to 4 that is only the name in code (### `resolveModel`), then the signature, then the line
-//   "Since 0.14.0 · Stable" (or Experimental, or Deprecated);
+//   "Since 0.14.0 · Stable" (or Experimental, or Deprecated), or "Unreleased · Experimental";
 // - the members of Host, Web, Pocket, Command, CommandContext, Module, and BrowserModule have headings with their
 //   names alone; the nested ones are written `text.quoted` and `linkedSessions.start`;
 // - every other exported type has a heading of its own name, with its fields as bullets.
@@ -32,6 +32,12 @@ const HEADED = new Map([
     ["Compaction", "compaction."],
     ["InboxApi", "inbox."],
     ["PendingApprovals", "pendingApprovals."],
+    ["GoalChecks", "goals."],
+    ["Lessons", "memory."],
+    ["TranscriptRecall", "transcriptRecall."],
+    ["SessionCleanup", "sessionCleanup."],
+    ["Gallery", "gallery."],
+    ["Updates", "updates."],
 ]);
 
 /** Which types each page describes. */
@@ -46,6 +52,10 @@ export const PAGES = {
         "Compaction",
         "InboxApi",
         "ClassifyRequest",
+        "NativeProviderOptions",
+        "OutsideSignIn",
+        "RequestPlace",
+        "OnnxRuntimeInstall",
         "AskRequest",
         "AskField",
         "AskAnswer",
@@ -63,6 +73,21 @@ export const PAGES = {
         "PendingApproval",
         "ResolvedApproval",
         "ApprovalEvents",
+        "GoalChecks",
+        "Lessons",
+        "TranscriptRecall",
+        "SessionCleanup",
+        "Gallery",
+        "Updates",
+        "TaskRef",
+        "ToolCallRef",
+        "LessonScope",
+        "Lesson",
+        "TranscriptRecallProvider",
+        "CustomizationChange",
+        "CleanupOutcome",
+        "Release",
+        "UpdateStatus",
     ],
     "web.md": [
         "Web",
@@ -70,6 +95,22 @@ export const PAGES = {
         "WebRequest",
         "WebSession",
         "ConversationWebRequest",
+        "RecordField",
+        "RecordFields",
+        "RecordQuery",
+        "RecordQueryResult",
+        "RecordOp",
+        "RecordBatch",
+        "RecordVersion",
+        "RecordOptions",
+        "RecordRecipient",
+        "RecordRole",
+        "RecordPlaceSource",
+        "RecordSharingChange",
+        "RecordSharingView",
+        "RecordSnapshot",
+        "ConversationRecords",
+        "AdoptedRecords",
         "ConversationWebRequest.conversationUsage",
         "UsageTotals",
         "ConversationUsage",
@@ -91,16 +132,111 @@ export const PAGES = {
     "pocket.md": [
         "Pocket",
         "BrowserModule",
+        "BrowserService",
+        "ServiceResolution",
         "Action",
         "RailSpec",
+        "RailPin",
+        "PlaceSpec",
+        "ViewSlot",
+        "ViewSession",
+        "PaneLayout",
+        "WorkspacePane",
+        "TranscriptRow",
+        "PipRow",
+        "VoiceLevels",
+        "ViewMap",
+        "TranscriptEntry",
+        "TranscriptReader",
+        "TranscriptCall",
+        "TranscriptTool",
+        "TranscriptThought",
+        "TranscriptExtra",
+        "PipBox",
+        "PipMark",
+        "SettingsRow",
+        "PassageAction",
+        "AssistantSetup",
+        "PipStrip",
+        "ScreenBody",
+        "LayerSpec",
+        "ScreenValue",
+        "ScreenContract",
+        "ScreenData",
+        "ScreenHere",
+        "ScreenSpec",
+        "ScreenOf",
+        "RowName",
+        "LayerProps",
+        "LauncherScreen",
+        "OpenCommand",
+        "CommandBindings",
+        "FindScreen",
+        "FindMatch",
+        "FindToggle",
+        "FindRule",
+        "SessionMenuBehavior",
+        "SessionMenuGroup",
+        "SessionMenuInput",
+        "SessionMenuRow",
+        "FolderScreen",
+        "ModelScreen",
+        "CoreScreens",
+        "ViewProps",
+        "ViewSpec",
+        "PointMode",
+        "PointMap",
+        "PointSpec",
+        "PointCandidate",
+        "ContributionSpec",
+        "PointProps",
+        "PointEntry",
+        "KeyedPoint",
+        "MediaViews",
+        "MediaService",
+        "BoardsService",
+        "PeeksService",
+        "MessageRow",
+        "ShownSession",
+        "SessionsService",
+        "PlanService",
+        "GoalsService",
+        "MemoryService",
+        "PlanBar",
+        "PlanDraft",
+        "GoalBar",
+        "ContextSummary",
+        "MemorySheetLesson",
+        "MemorySheet",
+        "HomeFacts",
+        "HomeRow",
+        "HomeService",
+        "SessionFacts",
+        "SubagentFacts",
+        "WorkItem",
+        "RunningRow",
+        "RunningSchedule",
+        "PeekFacts",
+        "SessionWorkspace",
+        "SessionListFacts",
+        "SessionListAdd",
+        "SessionSelection",
+        "SessionListService",
+        "PipService",
+        "PlaceTileProps",
         "MenuSpec",
         "LauncherSpec",
         "PageSpec",
         "SheetSpec",
         "PanelSpec",
+        "PanelProps",
+        "DockControlProps",
+        "DockControls",
         "StatusSpec",
         "Placement",
         "TopbarSpec",
+        "ComposerEditor",
+        "ComposerFrame",
         "ComposerButtonSpec",
         "Reply",
         "ReplyActionSpec",
@@ -132,12 +268,34 @@ export const PAGES = {
         "PageProps",
         "SheetProps",
         "ToolCallSpec",
+        "ToolCallView",
+        "ToolCallProps",
+        "OpenFileInput",
+        "SuggestMentionsInput",
+        "FilePreview",
+        "FilesService",
+        "ParsedDiffFile",
+        "DiffExpansion",
+        "DiffPreferences",
+        "DiffService",
+        "FileViewerSpec",
+        "FileViewerProps",
+        "MentionSpec",
+        "MentionItem",
         "CallSummary",
         "Added",
+        "PortableProps",
+        "PortableUI",
         "IconProps",
         "LoaderProps",
         "MarkdownProps",
         "SwitchProps",
+        "ConfirmProps",
+        "ArtifactFacts",
+        "ArtifactFrameProps",
+        "ArtifactControls",
+        "ArtifactTarget",
+        "ArtifactsService",
     ],
     "command-context.md": ["Command", "CommandContext", "CommandResult"],
     "types.md": ["Module", "ToolOptions", "Person", "Role", "NoticeLevel"],
@@ -153,7 +311,9 @@ function meta(node) {
           ? "Experimental"
           : "Stable";
 
-    return `${typeof since === "string" ? since.trim() : "no @since"} · ${stability}`;
+    const release = typeof since === "string" ? since.trim() : "no @since";
+
+    return `${release === "unreleased" ? "Unreleased" : `Since ${release}`} · ${stability}`;
 }
 
 /** What the types file expects on each page: heading → "Since … · …". */
@@ -226,7 +386,7 @@ function found(source) {
             continue;
         }
 
-        const since = /^Since (\S+) · (Stable|Experimental|Deprecated)\b/.exec(line);
+        const since = /^(Since \S+|Unreleased) · (Stable|Experimental|Deprecated)\b/.exec(line);
 
         if (since !== null && heading !== undefined) {
             const key = headings.has(heading.name) ? `${heading.name} (again)` : heading.name;
@@ -276,12 +436,10 @@ export function checkReference(root) {
             const seen = there.get(heading);
 
             if (seen === undefined) {
-                errors.push(
-                    `${path}: no heading \`${heading}\` with "Since ${says}" (${TYPES} has it)`,
-                );
+                errors.push(`${path}: no heading \`${heading}\` with "${says}" (${TYPES} has it)`);
             } else if (seen.says !== says) {
                 errors.push(
-                    `${path}:${seen.line}: \`${heading}\` says "Since ${seen.says}", ${TYPES} "Since ${says}"`,
+                    `${path}:${seen.line}: \`${heading}\` says "${seen.says}", ${TYPES} "${says}"`,
                 );
             }
         }

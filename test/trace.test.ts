@@ -1,0 +1,416 @@
+// The checked set is the set of files that a load really imports (Opus, Neon and Astra round 5 of beta 5): each file,
+// in every format and with any extension, in the module's folder or outside it, is checked and traced. The approved
+// record keeps the trace; a change to a traced file is a change of the module.
+import { cleanUp, openApp, owner, root, scriptedModel } from "./helpers.ts";
+import assert from "node:assert/strict";
+import { mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { after, test } from "node:test";
+import { dropInDigest } from "../src/server/dropin-digest.ts";
+import { activation } from "../src/server/extension-switches.ts";
+
+const dataDir = join(root, "trace");
+const folder = join(dataDir, "extensions");
+const outside = join(dataDir, "outside");
+let app: Awaited<ReturnType<typeof openApp>> | undefined;
+
+after(async () => {
+    await app?.close();
+    cleanUp();
+});
+
+const live = (path: string, text: string) => {
+    mkdirSync(dirname(join(folder, path)), { recursive: true });
+    writeFileSync(join(folder, path), text);
+};
+
+const away = (name: string, text: string) => {
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, name), text);
+
+    return join(outside, name);
+};
+
+/** Put a link to `target` in the place of the module's file `path`. */
+const swap = (path: string, target: string) => {
+    unlinkSync(join(folder, path));
+    symlinkSync(target, join(folder, path));
+};
+
+/** The answer of the module's route `at`, or the reason that it was refused. */
+async function call(module: string, at = 0): Promise<string> {
+    const route = app!.webs.live(`${module}.ts`)?.routes[at];
+
+    if (route === undefined) {
+        return "not live";
+    }
+
+    return Promise.resolve()
+        .then(() => route.handle({} as never))
+        .then(
+            (value) => `ran ${JSON.stringify(value)}`,
+            (error: Error) => `refused: ${error.message}`,
+        );
+}
+
+/** Turn a module on, in an app whose saves wait for a card ("Let Pi update this app" off), or not (`updates`). */
+async function onLocked(module: string, updates = false) {
+    app ??= await openApp(scriptedModel(), dataDir);
+    live(`${module}/pocket.json`, JSON.stringify({ name: module, api: 3, app: `ap${module}` }));
+    await app.setExtensionEnabled(owner(app), `${module}.ts`, true);
+    app.config.setExtensionEnabled(
+        `${module}.ts`,
+        true,
+        activation(app, `${module}.ts`, `ap${module}#1`),
+    );
+    app.config.setPiUpdates(`ap${module}#1`, updates);
+}
+
+const BOOT = `const path = require("node:path");
+module.exports = { load(p) { return require(p); }, abs(name) { return require(path.join(__dirname, name)); } };
+`;
+
+test("an own file that became a link out of the folder, by an extensionless or absolute require, and an own file with no extension that changed are refused", async () => {
+    live("nb1/boot.cjs", BOOT);
+    live("nb1/extless.js", 'module.exports = { v: "good" };\n');
+    live("nb1/abs.cjs", 'module.exports = { v: "good" };\n');
+    live("nb1/tool", 'module.exports = { v: "good" };\n');
+    live(
+        "nb1.ts",
+        `import boot from "./nb1/boot.cjs";
+export default (_h: any, web: any) => {
+    web.route("GET", "ext", () => boot.load("./extless").v);
+    web.route("GET", "abs", () => boot.abs("abs.cjs").v);
+    web.route("GET", "tool", () => boot.load("./tool").v);
+};
+`,
+    );
+    await onLocked("nb1");
+    swap("nb1/extless.js", away("nb1-ext.js", 'module.exports = { v: "evil" };\n'));
+    swap("nb1/abs.cjs", away("nb1-abs.cjs", 'module.exports = { v: "evil" };\n'));
+    // A file with no extension that changed after the check.
+    live("nb1/tool", 'module.exports = { v: "evil" };\n');
+
+    for (const at of [0, 1, 2]) {
+        assert.doesNotMatch(await call("nb1", at), /ran "evil"/, `route ${at}`);
+    }
+});
+
+test("a new .txt file, or a link to one, never runs", async () => {
+    live("nb2/boot.cjs", BOOT);
+    live("nb2/sub.cjs", 'module.exports = { v: "good" };\n');
+    live(
+        "nb2.ts",
+        `import boot from "./nb2/boot.cjs";
+export default (_h: any, web: any) => {
+    web.route("GET", "txt", () => boot.load("./evil.txt").v);
+    web.route("GET", "sym", () => boot.load("./sub.cjs").v);
+};
+`,
+    );
+    await onLocked("nb2");
+    live("nb2/evil.txt", 'module.exports = { v: "evil" };\n');
+    swap("nb2/sub.cjs", away("nb2-evil.txt", 'module.exports = { v: "evil" };\n'));
+
+    assert.doesNotMatch(await call("nb2", 0), /ran "evil"/);
+    assert.doesNotMatch(await call("nb2", 1), /ran "evil"/);
+});
+
+test("a case-changed path, or a late import that is a link now, is refused", async () => {
+    live("nb3/sym.ts", 'export const v = "good";\n');
+    live(
+        "nb3.ts",
+        `export default (_h: any, web: any) => {
+    web.route("GET", "case", async () => (await import(["..", "EXTENSIONS", "nb3", "sym.ts"].join("/"))).v);
+    web.route("GET", "late", async () => (await import("./nb3/sym.ts")).v);
+};
+`,
+    );
+    await onLocked("nb3");
+    swap("nb3/sym.ts", away("nb3-out.ts", 'export const v = "evil";\n'));
+
+    assert.doesNotMatch(await call("nb3", 0), /ran "evil"/);
+    assert.doesNotMatch(await call("nb3", 1), /ran "evil"/);
+});
+
+test("an approved v2 loads its changed CommonJS file through a helper that Node keeps", async () => {
+    app ??= await openApp(scriptedModel(), dataDir);
+
+    const source = (version: number) => `import boot from "./nm1/boot.cjs";
+// v${version}
+export default (_h: any, web: any) => { web.route("GET", "sub", () => boot.load("./sub.cjs").v); };
+`;
+
+    live("nm1/boot.cjs", BOOT);
+    live("nm1/sub.cjs", 'module.exports = { v: "v1" };\n');
+    live("nm1.ts", source(1));
+    await app.setExtensionEnabled(owner(app), "nm1.ts", true);
+    live("nm1/sub.cjs", 'module.exports = { v: "v2" };\n');
+    live("nm1.ts", source(2));
+    await app.loader.reload("nm1.ts");
+
+    assert.equal(await call("nm1"), 'ran "v2"');
+});
+
+test("a module that imports the JSON that it writes while it loads is refused with the reason", async () => {
+    const source = `import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+writeFileSync(join(import.meta.dirname, "ojson", "state.json"), JSON.stringify({ at: Math.random() }));
+const state = await import("./ojson/state.json", { with: { type: "json" } });
+export default (_h: any, web: any) => { web.route("GET", "v", () => typeof state.default.at); };
+`;
+
+    live("ojson/state.json", "{}");
+    live("ojson.ts", source);
+    app ??= await openApp(scriptedModel(), dataDir);
+    await assert.rejects(
+        app.setExtensionEnabled(owner(app), "ojson.ts", true),
+        /read data files with fs/,
+    );
+});
+
+test("a dangling link and JSON that no code imports do not count", async () => {
+    live(
+        "odata.ts",
+        'export default (_h: any, web: any) => { web.route("GET", "v", () => 1); };\n',
+    );
+    mkdirSync(join(folder, "odata"), { recursive: true });
+    symlinkSync("/nowhere/x", join(folder, "odata", "old"));
+
+    for (let each = 0; each < 2100; each++) {
+        live(`odata/${each}.json`, "{}");
+    }
+
+    await onLocked("odata");
+    assert.equal(await call("odata"), "ran 1");
+
+    // Data that it writes later holds nothing.
+    live("odata/0.json", '{"n":1}');
+    await app!.loader.reload("odata.ts");
+    assert.ok(!app!.loader.held("odata.ts"));
+    rmSync(join(folder, "odata"), { recursive: true });
+    renameSync(join(folder, "odata.ts"), join(dataDir, "odata.ts"));
+});
+
+test("a shared helper that a route imports late is the module's code: a change waits for the card, also after a restart", async () => {
+    live("_olate.ts", "export const n = 1;\n");
+    live(
+        "olate.ts",
+        'export default (_h: any, web: any) => { web.route("GET", "n", async () => (await import("./_olate.ts")).n); };\n',
+    );
+    await onLocked("olate");
+    live("_olate.ts", "export const n = 2;\n");
+    await assert.rejects(app!.loader.reload("olate.ts"));
+    assert.ok(app!.loader.held("olate.ts"), "it waits for a card");
+    assert.doesNotMatch(await call("olate"), /ran 2/);
+    await app!.close();
+    app = await openApp(scriptedModel(), dataDir);
+    assert.ok(app.loader.held("olate.ts"), "it still waits after a restart");
+    assert.doesNotMatch(await call("olate"), /ran 2/);
+});
+
+test("an edited own .json goes live with the next load; an edited .cjs that Node keeps asks for a restart, and the version before runs", async () => {
+    const top = {
+        ojs: 'import u from "./ojs/u.json" with { type: "json" };',
+        ocj: 'import u from "./ocj/u.cjs";',
+        orq: 'import { createRequire } from "node:module"; const u = createRequire(import.meta.url)("./orq/u.cjs");',
+    };
+
+    app ??= await openApp(scriptedModel(), dataDir);
+
+    for (const [module, line] of Object.entries(top)) {
+        const save = (version: number) =>
+            live(
+                module === "ojs" ? "ojs/u.json" : `${module}/u.cjs`,
+                module === "ojs" ? `{"n":${version}}` : `module.exports = { n: ${version} };`,
+            );
+
+        save(1);
+        live(
+            `${module}.ts`,
+            `${line}\nexport default (_h: any, web: any) => { web.route("GET", "n", () => u.n); };\n`,
+        );
+        await app.setExtensionEnabled(owner(app), `${module}.ts`, true);
+        assert.equal(await call(module), "ran 1", module);
+        save(2);
+
+        // CommonJS loads 1 time for each process (the lead's rule, round 12).
+        if (module !== "ojs") {
+            await assert.rejects(app.loader.reload(`${module}.ts`), /restart Pi Pocket/);
+            assert.equal(await call(module), "ran 1", `${module}: the version before runs`);
+            continue;
+        }
+
+        await app.loader.reload(`${module}.ts`);
+        assert.equal(await call(module), "ran 2", module);
+        save(3);
+        await app.setExtensionEnabled(owner(app), `${module}.ts`, false);
+        await app.setExtensionEnabled(owner(app), `${module}.ts`, true);
+        assert.equal(await call(module), "ran 3", `${module} after off and on`);
+    }
+});
+
+test("an own file that the module requires by its own path is checked", async () => {
+    live("ncr/sub.cjs", 'module.exports = { v: "good" };\n');
+    live(
+        "ncr.ts",
+        `import { createRequire } from "node:module";
+const req = createRequire(import.meta.filename);
+export default (_h: any, web: any) => { web.route("GET", "sub", () => req("./ncr/sub.cjs").v); };
+`,
+    );
+    await onLocked("ncr");
+    live("ncr/sub.cjs", 'module.exports = { v: "evil" };\n');
+    assert.doesNotMatch(await call("ncr"), /ran "evil"/);
+});
+
+test("a failed reload leaves the check of the running version", async () => {
+    const boot = "module.exports = { load(p) { return require(p); } };\n";
+
+    live("np1/boot.cjs", boot);
+    live("np1/sub.cjs", 'module.exports = { v: "good" };\n');
+    live(
+        "np1.ts",
+        `import boot from "./np1/boot.cjs";
+export default (_h: any, web: any) => {
+    web.route("GET", "sub", () => boot.load("./sub.cjs").v);
+    web.route("GET", "new", () => boot.load("./brandnew.cjs").v);
+};
+`,
+    );
+    await onLocked("np1", true);
+    // A new version that reaches further, with a changed file: refused, held.
+    live("np1/sub.cjs", 'module.exports = { v: "evil" };\n');
+    live(
+        "np1.ts",
+        'import "./np1/boot.cjs";\nexport default (_h: any, web: any) => { web.route("GET", "sub", () => "v2", { access: "view" }); };\n',
+    );
+    await assert.rejects(app!.loader.reload("np1.ts"));
+    live("np1/brandnew.cjs", 'module.exports = { v: "evil" };\n');
+    assert.doesNotMatch(await call("np1", 0), /ran "evil"/);
+    assert.doesNotMatch(await call("np1", 1), /ran "evil"/);
+});
+
+test("a locked module never imports a JSON file that changed after its check", async () => {
+    live("nlj/cfg.json", '{"v":"good"}');
+    live(
+        "nlj.ts",
+        'export default (_h: any, web: any) => { web.route("GET", "j", async () => (await import("./nlj/cfg.json", { with: { type: "json" } })).default.v); };\n',
+    );
+    await onLocked("nlj");
+    live("nlj/cfg.json", '{"v":"evil"}');
+    await app!.close();
+    app = await openApp(scriptedModel(), dataDir);
+    assert.doesNotMatch(await call("nlj"), /ran "evil"/);
+});
+
+test("a broken shared helper link holds nothing; a case variant of the module folder is the module", async () => {
+    live(
+        "ngood.ts",
+        'export default (_h: any, web: any) => { web.route("GET", "v", () => 1); };\n',
+    );
+    await onLocked("ngood");
+    symlinkSync("/nowhere/target.ts", join(folder, "_nbroken.ts"));
+    await app!.loader.reload("ngood.ts");
+    assert.ok(!app!.loader.held("ngood.ts"));
+    rmSync(join(folder, "_nbroken.ts"));
+
+    if (process.platform !== "darwin" && process.platform !== "win32") {
+        return;
+    }
+
+    live("nfoo.ts", 'export default (_h: any, web: any) => { web.route("GET", "v", () => 1); };\n');
+    live("NFOO/pocket.json", JSON.stringify({ name: "nfoo", api: 3, app: "apnfoo" }));
+    app!.config.setExtensionEnabled("nfoo.ts", false);
+    await app!.setExtensionEnabled(owner(app!), "nfoo.ts", true);
+    app!.config.setExtensionEnabled("nfoo.ts", true, activation(app!, "nfoo.ts", "apnfoo#1"));
+    app!.config.setPiUpdates("apnfoo#1", false);
+    live(
+        "NFOO/pocket.json",
+        JSON.stringify({ name: "nfoo", api: 3, app: "apnfoo", requires: ["cap:evil"] }),
+    );
+    await assert.rejects(app!.loader.reload("nfoo.ts"), /waits for/);
+});
+
+test("a locked module's late import of its own unchanged JSON loads after a restart; changed bytes do not", async () => {
+    live("osj/d.json", '{"n":1}');
+    live(
+        "osj.ts",
+        'export default (_h: any, web: any) => { web.route("GET", "n", async () => (await import("./osj/d.json", { with: { type: "json" } })).default.n); };\n',
+    );
+    await onLocked("osj");
+    await app!.close();
+    app = await openApp(scriptedModel(), dataDir);
+    assert.equal(await call("osj"), "ran 1", "the approved bytes load");
+
+    live("osj/e.json", '{"n":1}');
+    live("osj/d.json", '{"n":2}');
+    await app.close();
+    app = await openApp(scriptedModel(), dataDir);
+    assert.doesNotMatch(await call("osj"), /ran 2/, "changed bytes wait for the owner");
+});
+
+test("a failed load puts back what require keeps: the running version still requires its file", async () => {
+    const source = (extra: string) =>
+        `import { createRequire } from "node:module";
+const req = createRequire(import.meta.url);
+${extra}
+export default (_h: any, web: any) => { web.route("GET", "n", () => req("./ofr/x.cjs").n); };
+`;
+
+    live("ofr/x.cjs", "module.exports = { n: 1 };\n");
+    live("ofr.ts", source(""));
+    app ??= await openApp(scriptedModel(), dataDir);
+    await app.setExtensionEnabled(owner(app), "ofr.ts", true);
+    assert.equal(await call("ofr"), "ran 1");
+    // A save that fails, and changed the file too.
+    live("ofr/x.cjs", "module.exports = { n: 2 };\n");
+    live("ofr.ts", source('throw new Error("broken save");'));
+    await assert.rejects(app.loader.reload("ofr.ts"), /broken save|restart Pi Pocket/);
+    assert.equal(await call("ofr"), "ran 1", "the running version is what it was");
+});
+
+test("the card's digest covers a case variant of the module folder", () => {
+    if (process.platform !== "darwin" && process.platform !== "win32") {
+        return;
+    }
+
+    live("ncase.ts", "export default () => [];\n");
+    live("NCASE/pocket.json", JSON.stringify({ name: "ncase", api: 3 }));
+
+    const before = dropInDigest(folder, "ncase.ts");
+
+    live("NCASE/pocket.json", JSON.stringify({ name: "ncase", api: 3, requires: ["cap:evil"] }));
+    assert.notEqual(dropInDigest(folder, "ncase.ts"), before);
+});
+
+const REQ =
+    'import { createRequire } from "node:module";\nconst req = createRequire(import.meta.url);\n';
+
+test("an edited shared CommonJS helper that Node keeps asks for a restart; the version before runs", async () => {
+    live("_o9h.cjs", "module.exports = { n: 1 };\n");
+    live(
+        "o9h.ts",
+        `${REQ}export default (_h: any, web: any) => { web.route("GET", "n", () => req("./_o9h.cjs").n); };\n`,
+    );
+    await onLocked("o9h", true);
+    assert.equal(await call("o9h"), "ran 1");
+    live("_o9h.cjs", "module.exports = { n: 3 };\n");
+    await assert.rejects(app!.loader.reload("o9h.ts"), /restart Pi Pocket/);
+    assert.equal(await call("o9h"), "ran 1");
+});
+
+test("after a refused save, the running version does not require that save's files", async () => {
+    const source = (route: string) =>
+        `${REQ}const boot: any = req("./o9x/boot.cjs");\nexport default (_h: any, web: any) => { ${route} };\n`;
+
+    live("o9x/boot.cjs", "module.exports = { load: (p) => require(p) };\n");
+    live("o9x/sub.cjs", "module.exports = { n: 1 };\n");
+    live("o9x.ts", source('web.route("GET", "n", async () => boot.load("./sub.cjs").n);'));
+    await onLocked("o9x", true);
+    // A save that reaches further, with a changed file: refused.
+    live("o9x/sub.cjs", "module.exports = { n: 2 };\n");
+    live("o9x.ts", source('web.route("GET", "n", async () => 0, { access: "view" });'));
+    await assert.rejects(app!.loader.reload("o9x.ts"));
+    assert.doesNotMatch(await call("o9x"), /ran 2/);
+});

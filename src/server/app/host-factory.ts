@@ -2,19 +2,30 @@
  * The `PocketHost` that `PocketApp` gives every extension module: its parts, and functions over the app. `PocketApp.#open`
  * builds it once, after the registry and before the extension loader.
  */
-import { getAgentDir, type ProviderConfig } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { ConversationId, Registry } from "@earendil-works/pi-durable";
+import { agentEnvChanges } from "../agent-env.ts";
 import type { PocketApp } from "../app.ts";
 import { classifyThrough } from "../classify.ts";
+import { agentRunsFor, linkedSessionsFor } from "./agents-api.ts";
+import { toolApprovalsFor } from "../extension-approvals.ts";
+import { TurnsDoc } from "../docs.ts";
 import { ask, browserFor } from "../extension-points.ts";
 import { mayUse } from "../extension-web.ts";
 import { defang, quoted } from "../fence.ts";
+import { folders } from "../folders.ts";
 import type { ModelRequestShaper, PocketHost } from "../host.ts";
 import type { InboxDelivery } from "../inbox.ts";
-import { readJobSupervision } from "../job-supervision.ts";
 import { modelInfo, resolveModel, THINKING_LEVELS } from "../models.ts";
+import { relayApi } from "./relay-api.ts";
+import { ownerOnlySession } from "./owner-input.ts";
+import { cardsApi } from "./cards-api.ts";
+import { assertCanShowCard } from "../team-tool-policy.ts";
 import { pendingApprovalsFor } from "../pending-approvals.ts";
 import { createPublicFetch } from "../public-fetch.ts";
+import { BUILT_IN_TOOLS } from "../reload.ts";
+import { canPrepare } from "../group-registry.ts";
 import {
     fromRelay,
     prepareRelay,
@@ -26,7 +37,24 @@ import {
     type RelayReceipt,
     type SurfaceWhere,
 } from "../surfaces/relay.ts";
+import { artifactsFor } from "./artifacts-api.ts";
+import { creationAccess } from "./creation-access.ts";
+import { designFor, guideFor } from "./design-api.ts";
+import { widgetsFor } from "./widgets-api.ts";
 import { pocketVersion } from "../versions.ts";
+import { installOnnxRuntime } from "./local-models-api.ts";
+import { messageActions } from "./messages-api.ts";
+import { galleryApi } from "./gallery-api.ts";
+import { goalsApi } from "./goals-api.ts";
+import { requireLiveTask } from "./live-task.ts";
+import { memoryApi } from "./memory-api.ts";
+import { sessionCleanupApi } from "./session-cleanup-api.ts";
+import { transcriptRecallApi } from "./transcript-recall-api.ts";
+import { updatesApi } from "./updates-api.ts";
+import { backgroundApi } from "./background-api.ts";
+import { browserForCall } from "./browser-api.ts";
+import { guardApi } from "./guard-api.ts";
+import { nativeAddonLoader } from "../dep-native.ts";
 
 /** A Design session outlives the route scope. Check its creator again, including after the turn lookup. */
 export async function canDriveDesign(
@@ -63,7 +91,6 @@ export async function canDriveDesign(
 
 /** What the host needs of the app's private state, which `PocketApp` passes in. */
 export type HostAccess = {
-    registerModelProvider: (provider: string, config: ProviderConfig) => () => void;
     /** The app's own list of request shapers: the host adds to it and takes from it. */
     shapers: ModelRequestShaper[];
     /** Read on each `ask`: `#recover` sets it after the host is made. */
@@ -75,11 +102,17 @@ export function createPocketHost(
     registry: Registry,
     internal: HostAccess,
 ): PocketHost {
+    const creation = creationAccess(app);
+    const fetchPublic = createPublicFetch();
+    const agentDir = getAgentDir();
+    const trustFile = join(agentDir, "trust.json");
+    let trusted: number | undefined;
+
     return {
-        guard: app.guard,
-        approvals: app.approvals,
+        guard: guardApi(app),
+        approvals: toolApprovalsFor(app),
         pendingApprovals: pendingApprovalsFor(app),
-        agentDir: getAgentDir(),
+        agentDir,
         dataDir: app.dataDir,
         pocketVersion: pocketVersion(),
         runtimeFacts: () => app.runtimeFacts(),
@@ -94,7 +127,18 @@ export function createPocketHost(
         skills: (cwd) => app.skills(cwd),
         projectPrompt: (conversationId, cwd, signal) =>
             app.projectPrompt(conversationId, cwd, signal),
-        folderRead: (...args) => app.folderWaits.run(...args),
+        trustRevision: async () => {
+            const revision = await folders.read(agentDir, "trustChanged", trustFile);
+
+            // Changed by Pi's own CLI, too: an answer from before it may have skills that are not trusted now.
+            if (trusted !== undefined && revision !== trusted) {
+                folders.changed();
+            }
+
+            trusted = revision;
+
+            return revision;
+        },
         resolveModel: (spec) => resolveModel(app.models, spec, app.signInNeeded),
         subagentModels: () => app.config.subagentModels,
         modelProblem: (ref, fresh) => app.providers.problem(ref, fresh),
@@ -107,8 +151,12 @@ export function createPocketHost(
                 app.localClassifier,
                 signal,
             )) as PocketHost["classify"],
-        registerModelProvider: (provider, config) =>
-            internal.registerModelProvider(provider, config),
+        installOnnxRuntime: (request, install) => installOnnxRuntime(app, request, install),
+        registerModelProvider: (provider, config) => app.modelProviders.register(provider, config),
+        registerNativeProvider: (provider, options) =>
+            app.modelProviders.registerNative(provider, options),
+        requestPlace: (sessionId) => app.modelProviders.place(sessionId),
+        agentEnv: (env) => ({ ...env, ...agentEnvChanges(env) }),
         registerWorkspaceProvider: (scheme, provider) =>
             app.registerWorkspaceProvider(scheme, provider),
         shapeModelRequests: (shape) => {
@@ -122,11 +170,20 @@ export function createPocketHost(
                 }
             };
         },
-        fetchPublic: createPublicFetch(),
+        fetchPublic,
         requesterOf: (conversationId) => app.attribution.requesterOf(conversationId),
         roleOf: (personId) => app.config.userById(personId)?.role,
+        ownerOnlySession: (id) => ownerOnlySession(app, id),
         canSteer: (id, personId) => app.steeringUser(id, personId) !== undefined,
-        canDriveDesign: (id, personId) => canDriveDesign(app, id, personId),
+        canDrive: async (tx, id, personId) => {
+            const turns = await tx.doc(TurnsDoc, app.rootOf(id));
+
+            return (
+                app.steeringUser(id, personId) !== undefined &&
+                (turns.on !== true || turns.driver === personId)
+            );
+        },
+        isBuiltInTool: (name) => BUILT_IN_TOOLS.has(name),
         canDraftPlan: (id) => {
             const session = app.sessionMeta(id);
 
@@ -152,15 +209,9 @@ export function createPocketHost(
                       options?.open === true,
                   ),
         notice: (level, message, conversationId) => app.notice(level, message, conversationId),
-        stopToolCall: (conversationId, callId) => app.stopToolCall(conversationId, callId),
-        waitsForLimit: (conversationId) =>
-            app.limits.waits().some((wait) => wait.conversationId === Number(conversationId)),
-        classifyRunOutcome: (id, answerId, answer) => app.classifyRunOutcome(id, answerId, answer),
+        agentRuns: agentRunsFor(app),
         redactHidden: (text, id) => app.hidden.replace(text, id),
-        alertOwner: (conversationId, title, body) =>
-            app.alerts.ownerAlert(conversationId, title, body),
         heldBack: (conversationId) => app.spend.heldBack(conversationId),
-        stopGate: (tx, conversationId) => app.commands.gate(tx, conversationId),
         inbox: Object.freeze({
             deliver: (target: ConversationId, delivery: InboxDelivery) =>
                 app.inbox.deliver(target, delivery),
@@ -171,24 +222,82 @@ export function createPocketHost(
             ) => app.inbox.deliver(target, delivery, checkCurrent),
         }),
         onLimitsChanged: (listener) => app.spend.onLimitsChanged(listener),
-        linkedSessions: app.linkedSessions,
+        linkedSessions: linkedSessionsFor(app),
         sessions: app.extensionSessions,
         compaction: app.extensionCompaction,
         cwdOf: (conversationId) => app.cwdOf(conversationId),
-        schedules: app.schedules,
-        things: app.things,
-        sessionCleanup: app.sessionCleanup,
-        background: app.background,
-        jobSupervision: (id, after) => readJobSupervision(app, id, undefined, after),
-        goals: app.goals,
-        browsers: app.browsers,
-        pip: app.pip,
-        pipCompaction: app.pipCompaction,
-        watches: app.watches,
-        repoWatches: app.repoWatches,
-        memory: app.memory,
-        transcriptRecall: app.transcriptRecall,
-        surfaces: Object.freeze({
+        ...messageActions(app, registry),
+        widgets: widgetsFor(app),
+        artifacts: artifactsFor(creation),
+        design: designFor(
+            creation,
+            { fetchPublic },
+            (id, by) => canDriveDesign(app, id, by),
+            guideFor(app),
+        ),
+        sessionCleanup: sessionCleanupApi(app),
+        background: backgroundApi(app),
+        browserForCall: (call, options, context) => browserForCall(app, call, options, context),
+        goals: goalsApi(app),
+        memory: memoryApi(app),
+        applyCustomization: async (change, call, context) => {
+            await requireLiveTask(app, call, context);
+
+            return app.customizations.apply(change, call, context);
+        },
+        checkExtension: async (file, call, context) => {
+            await requireLiveTask(app, call, context);
+
+            return app.customizations.check(file, call, context);
+        },
+        stageExtension: async (file, action, call, context, summary, id, transformation) => {
+            await requireLiveTask(app, call, context);
+
+            return app.customizations.stage(
+                file,
+                action,
+                call,
+                context,
+                summary,
+                id,
+                transformation,
+            );
+        },
+        manageExtensions: async (action, target, call, context) => {
+            await requireLiveTask(app, call, context);
+
+            return app.customizations.manage(action, target, call, context);
+        },
+        npmExtension: async (spec, action, call, context, transformation) => {
+            await requireLiveTask(app, call, context);
+
+            return app.customizations.npm(spec, action, call, context, transformation);
+        },
+        ...(!canPrepare(registry)
+            ? {}
+            : {
+                  stageGroup: async (target, action, call, context, summary) => {
+                      await requireLiveTask(app, call, context);
+
+                      return app.customizations.stageGroup(target, action, call, context, summary);
+                  },
+                  changeApp: async (input, call, context) => {
+                      await requireLiveTask(app, call, context);
+
+                      return app.customizations.changeApp(input, call, context);
+                  },
+              }),
+        transcriptRecall: transcriptRecallApi(app),
+        cards: cardsApi({
+            get harness() {
+                return app.harness;
+            },
+            now: () => app.now(),
+            requesterOf: (id) => app.attribution.requesterOf(id),
+            canSteer: (id, by) => app.steeringUser(id, by) !== undefined,
+            assertCanShowCard: (id) => assertCanShowCard(app, id),
+        }),
+        relay: relayApi(app, {
             prepare: (id: ConversationId, surface: string, where: SurfaceWhere) =>
                 prepareRelay(app, id, surface, where),
             confirm: (
@@ -202,8 +311,8 @@ export function createPocketHost(
                 recordEcho(app, id, surface, messageId, echo),
             fromRelay: (id: ConversationId, message: RelayMessage) => fromRelay(app, id, message),
         }),
-        gallery: app.gallery,
-        updates: app.updates,
+        gallery: galleryApi(app),
+        updates: updatesApi(app),
         text: Object.freeze({ quoted, defang }),
         thinkingLevels: THINKING_LEVELS,
         toolNames: () =>
@@ -211,5 +320,20 @@ export function createPocketHost(
                 .snapshot()
                 .tools()
                 .map(({ tool }) => tool.name),
+        folderPlaces: Object.freeze({
+            folder: (root: string, folder?: string) =>
+                folders.read(root, "folderInside", root, folder),
+            file: (root: string, path: string) => folders.read(root, "filePlace", root, path),
+        }),
+        // Depth members (`depth-flags.ts`): absent while their flags are off, as in 1.0.0-beta.3.
+        ...(app.depth.depBuilder !== undefined && {
+            loadNativeAddon: nativeAddonLoader(app),
+            buildExtension: (async (spec, action, call, context) => {
+                await requireLiveTask(app, call, context);
+
+                return app.customizations.build(spec, action, call, context);
+            }) satisfies NonNullable<PocketHost["buildExtension"]>,
+        }),
+        ...(app.depth.knots !== undefined && { knots: app.depth.knots.api }),
     };
 }

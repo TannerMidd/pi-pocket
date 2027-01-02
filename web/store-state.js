@@ -1,6 +1,7 @@
 // The app's one state object (`store`), and what it starts with. Every module of the store imports it from here; none
 // keeps a copy. `store.js` re-exports all of it.
 import { routeState } from "./back.js";
+import { inPane } from "./pane-context.js";
 import { familyIndex, recentRows } from "./session-tree.js";
 import { routeFamily } from "./family-route.js";
 
@@ -61,6 +62,26 @@ const firstReads = readChatReads();
 
 // A duplicated tab inherits sessionStorage, but its visibility must not change the original's.
 export const TAB = uid();
+
+// A document has its own TAB. Even a switch away and back in one render retires the previous visit.
+// Publish the replacement before abort: an abort listener can synchronously read the new state.
+let visit = new AbortController();
+
+export const sessionVisit = () => visit.signal;
+
+function endVisit() {
+    const previous = visit;
+
+    visit = new AbortController();
+    previous.abort();
+}
+
+addEventListener("pocket:signedOut", endVisit);
+addEventListener("pagehide", (event) => {
+    if (!event.persisted) {
+        visit.abort();
+    }
+});
 
 export const emptyView = () => ({
     conversation: null,
@@ -125,6 +146,8 @@ export const store = {
         sessionsLoaded: false,
         /** Sessions on their way into the archive (true) or out of it (false), by id, until the list catches up (`sessions.js`). */
         moving: {},
+        /** Calls answered from a session list, by id, until the list says so (`session-ask.js`). */
+        answeredAsks: {},
         /** Sessions marked unread in this browser: an id each, until opened again. */
         unread: unreadOf(),
         conversationId: routeConversation(),
@@ -205,18 +228,17 @@ export const store = {
         filesLoaded: 0,
         /** `!` commands this tab started that have no entry yet: `{ taskId, command, conversationId, at }`. */
         pendingShells: [],
-        /** The session's browser page as the server last told: address, title, loading, size (`browser.js`). */
+        /** The session's browser page as the server last told: address, title, loading, size (`browser-service.js`). */
         browser: null,
         /** The Browser panel shows. Kept for each session, like the other panels' (`panel-layout.js`). */
         browserOpen: false,
-        /** The Files tile shows (`files-panel.js`); kept for each session, like the browser's. */
+        /** The Files panel shows (the `pocket-files` module); kept for each session, like the browser's. */
         filesOpen: false,
-        /** The Files tile's tab: `files` or `changes`. */
+        /**
+         * The Files panel's tab, `files` or `changes`, as a layout from before 1.0.0 has it. Nothing here changes it: the
+         * module keeps the tab now, and reads this for a session where it kept none (`olderTab`, `files-service.js`).
+         */
         filesTab: "files",
-        /** The last file asked to open in the Files tile: `{ path, line, n }`, `n` telling requests apart. */
-        filesTarget: null,
-        /** When someone last asked for the Files tile, and for which tab: `{ tab, at }`. */
-        filesAsk: null,
         /** The People panel shows beside the conversation on wide screens; kept for each session, like the browser's. */
         peopleOpen: false,
         /** The last request to show the People panel: which tab and chat message, and a count that tells requests apart. */
@@ -226,7 +248,7 @@ export const store = {
         /** Each provider's usage left, from its last response: `{ at, providers }`, for the owner only (`usage.js`). */
         usage: null,
         /** The PiP panel shows; kept per tab, like the browser's, so the reload after a live edit keeps it. */
-        pipOpen: sessionStorage.getItem("pocket.pip") === "1",
+        pipOpen: !inPane && sessionStorage.getItem("pocket.pip") === "1",
         /** PiP's conversation, while the panel shows. */
         pipView: emptyView(),
     },
@@ -238,7 +260,19 @@ export const store = {
     set(patch) {
         const change = typeof patch === "function" ? patch(this.state) : patch;
 
-        this.state = { ...this.state, ...change };
+        const before = this.state;
+
+        this.state = { ...before, ...change };
+
+        if (
+            before.conversationId !== this.state.conversationId ||
+            before.me?.id !== this.state.me?.id ||
+            before.me?.role !== this.state.me?.role ||
+            before.me?.sessions !== this.state.me?.sessions ||
+            before.missing !== this.state.missing
+        ) {
+            endVisit();
+        }
 
         for (const listener of this.listeners) {
             listener(this.state);
@@ -261,6 +295,13 @@ export const store = {
         transport.reconnectNow();
     },
 };
+
+/**
+ * Whether a feature runs on the server: `featureOn("plan")` for `pocket-plan`, or another module that does its work
+ * (`cap:plan`). `hello` says so again when that changes. It is for controls and words only: the server checks each call.
+ */
+export const featureOn = (name) =>
+    store.state.server?.extensions?.includes(`pocket-${name}`) === true;
 
 /** The marked-unread ids as a set, made again only when the list changes: rows ask for each session as they draw. */
 let unreadSet = { list: null, set: new Set() };

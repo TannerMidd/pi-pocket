@@ -265,6 +265,22 @@ function target(given: BrowserTarget | undefined, what: string): Target {
     };
 }
 
+/** The page as Pi reads it, and its controls as data. */
+export async function pageSnapshot(page: BrowserPage) {
+    const outline = await page.snapshot();
+
+    return {
+        text: outline.lines,
+        controls: outline.items ?? [],
+        truncated: outline.truncated,
+        scroll: {
+            y: outline.scrollY,
+            viewport: outline.innerHeight,
+            height: outline.scrollHeight,
+        },
+    };
+}
+
 /** The page's actions for extensions, each one checked, and the page's internals out of reach. */
 export function browserHandle(page: BrowserPage): BrowserPageHandle {
     return Object.freeze({
@@ -274,20 +290,7 @@ export function browserHandle(page: BrowserPage): BrowserPageHandle {
         get title() {
             return page.title;
         },
-        snapshot: async () => {
-            const outline = await page.snapshot();
-
-            return {
-                text: outline.lines,
-                controls: outline.items ?? [],
-                truncated: outline.truncated,
-                scroll: {
-                    y: outline.scrollY,
-                    viewport: outline.innerHeight,
-                    height: outline.scrollHeight,
-                },
-            };
-        },
+        snapshot: () => pageSnapshot(page),
         inspect: async (at: BrowserTarget) => {
             const where = target(at, "inspect");
 

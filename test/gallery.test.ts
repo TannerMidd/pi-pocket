@@ -110,6 +110,19 @@ test("an entry whose file would leave the extensions folder is not listed, and w
     assert.ok(!existsSync(join(dropIns, "escape.ts")));
 });
 
+test("the gallery keeps its 512 KiB JavaScript limit without a declared browser client", async () => {
+    const listing = await index(
+        entry(
+            "large",
+            { "large.ts": clock, "large.js": " ".repeat(512 * 1024 + 1) },
+            "1".repeat(40),
+        ),
+    );
+
+    assert.deepEqual(listing.entries, []);
+    assert.match(listing.hidden.invalid[0]?.problem ?? "", /files\[1\]\.size.*524288 bytes/);
+});
+
 test("a file that does not match its pinned SHA-256 installs nothing", async () => {
     const commit = "2".repeat(40);
 

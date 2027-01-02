@@ -61,22 +61,209 @@ conversationRoute(
 
 Since 0.16.0 · Stable
 
-Register a route with an authorized conversation binding. `conversation` names a required path parameter, without `:`: for `"runs/:source"`, use `{ conversation: "source" }`. Registration refuses a name not in the path. All ordinary route access and header checks still apply; people invited to one session cannot use it. Before the handler runs, GET requires seeing the actual source; other methods also require steering and the turn. Missing, invalid, private PiP, or inaccessible sources never reach the handler. Check `typeof web.conversationRoute === "function"` on older servers.
+Register a route with an authorized conversation binding. `conversation` names a required path parameter, without `:`: for `"runs/:source"`, use `{ conversation: "source" }`. Registration refuses a name not in the path. All ordinary route access and header checks still apply; session-only invitees cannot use it. Before the handler runs, GET requires seeing the actual source; other methods also require steering and the turn. Missing, invalid, private PiP, or inaccessible sources never reach the handler. Check `typeof web.conversationRoute === "function"` on older servers.
+
+### `records`
+
+```ts
+records<const T extends readonly RecordVersion[] | RecordOptions>(name: string, versions: T): ConversationRecords<RecordFields<T>>;
+```
+
+Since 1.0.0 · Deprecated: use [`data`](#data). It stays a working alias over the same engine.
+
+Declare a [versioned collection](../records.md) while a drop-in loads. Keep the module name, set name, scope, grants mode and each version. Supply every schema from 1, oldest first. The array form uses conversation scope and the module's own routes. Multiple collections and the options form need Pi Pocket 1.0.0-beta.3 or later.
+
+### `saveRecords`
+
+```ts
+saveRecords(request: WebRequest | ToolCallRef, batch: RecordBatch): Promise<Record<string, RecordSnapshot>>;
+```
+
+Since 1.0.0 · Deprecated: use `data.transaction`. It stays a working alias.
+
+Save [linked collections together](../records.md#link-collections-and-save-together). Key the input and the returned snapshots by collection name. One original live request or tool call, one scope, one transaction. The same access, grant and revision checks apply as for `save`. Every reference must resolve in the final state. A failure commits nothing and sends no change events.
+
+### `RecordBatch`
+
+Since 1.0.0 · Experimental
+
+- One to four distinct names declared with `web.records`, each mapped to `{ revision, changes }` as for `save`. Since 1.0.0 · Experimental: one to eight while the depth feature `recordsV2` is on ([limits](limits.md#versioned-records)).
+- For an [explicit rewrite](../records.md#compute-a-migration), give exactly one change for that collection: `{ rewrite: rows }` with all existing ids and complete new fields, or `{ rewriteStaged: token }` with a complete [paged rewrite](../records.md#stage-a-large-rewrite-in-pages) and its matching `revision`.
+- Only here, `{ add: fields, as: "label" }` names a new row for this batch. In a reference field, `"@label"` resolves to its permanent id. The order does not matter. Aliases must be unique across the batch.
+
+### `RecordField`
+
+Since 1.0.0 · Experimental
+
+- `"string"`, `"number"`, `"boolean"`: required scalars. To allow omission, use e.g. `{ type: "string", optional: true }`.
+- `{ enum: ["open", "closed"] }`: one of the declared strings.
+- `{ ref: "projects" }`: a row id in the named managed collection in this module and scope. Not a lookup or permission grant.
+- An enum or reference can also have `optional: true`. Omit the key, not `null` or `undefined`. Replacement clears omitted optional fields in the writer's schema. Adoption bridges accept only required scalars.
+
+### `RecordFields`
+
+Since 1.0.0 · Experimental
+
+`RecordFields<typeof options>` infers the fields of the last literal version when `typed: true`. This includes optional keys and enum choices. Dynamic histories and untyped lists keep `Record<string, string | boolean | number>`. References are string ids checked against the target collection on save.
+
+### `RecordQuery`
+
+Since 1.0.0 · Experimental
+
+- `id`: one row by permanent id. An invisible or missing id gives no matches.
+- `where`: all named fields must match. Give a scalar for equality, `{ in: [...] }` (up to 32), `{ ne: value }`, `{ exists: boolean }`, or bounds (`gt` or `gte`, `lt` or `lte`). Only `exists: false` matches an omitted field.
+- `orderBy`: array of distinct field names. `direction`: `"asc"` (default) or `"desc"`. Ties use the id. Without explicit order, the best matching index sets the order, otherwise id. Strings compare by UTF-16, absent before present in ascending order.
+- `join: { via, where?, orderBy? }`: inner join through the reference field `via`. The other options apply to the linked collection. Partner order comes first.
+- `count: true`: total matches. `aggregate`: map of up to 16 aliases to `{ op: "sum" | "avg" | "min" | "max", field }` for numeric fields. Missing values do not contribute. An empty sum is zero; the other empty results are `null`.
+- `groupBy`: one field. Return groups in first-match order instead of individual rows. Counts and aggregates cover **all** matches, before paging.
+- `limit`: 1–1,000 rows or groups (default 100). `after`: pass `next` for the same query, including the same limit. Re-read from the start on 409.
+
+### `RecordQueryResult`
+
+Since 1.0.0 · Experimental
+
+- `rows`: copies of visible rows; after a join each has `linked`, a copy of its partner.
+- `revision` and, for joins, `linkedRevision`: visible collection revisions for the same caller and source. `next` is present only for a further page.
+- `count` when requested, grouped or aggregated. `aggregate` gives the named results. `groups` when grouped: `{ key, count, aggregate, linked? }` per group. An absent key is `null`. Grouping by the join reference includes its partner.
+- `plan`: index name (or `$id`), `probes` (binary search steps and key lookups), `examined` (authorized candidates visited), `sorted` (matches sorted outside the index). Excludes cold document reads, projection and index construction. [Query example](../records.md#query-a-table).
+
+### `RecordOptions`
+
+Since 1.0.0 · Experimental
+
+- `versions`: the complete array of `RecordVersion` declarations.
+- `typed: true`: opt into `RecordFields` inference for reads, saves and queries. Does not affect storage.
+- `scope`: `"conversation"` (default) or `"app"` (one list for the server).
+- `grants`: `true` for [owner-managed row grants](../records.md#share-individual-rows), otherwise off.
+- `services`: `"read"` to let any live consumer module read through this module's `web.provide` service without naming consumers, or a map of up to 32 exact **consumer module** names to `"read"` or `"edit"`. Use the original live route request. Without row grants, the consumer needs an owner-only route.
+- `tools`: map of this module's tool names to `"read"` or `"edit"`. Pass the actual `api` in `execute`. Without row grants, a private owner session is required. See [tools and session audiences](../records.md#use-records-in-a-tool).
+- Both default to no access. Neither grants a person any rights or grants access from a contract declaration alone.
+
+### `adoptRecords`
+
+```ts
+adoptRecords<T extends { rows: { id: string }[] }>(
+    name: string,
+    primary: ConversationDocToken<T>,
+    versions: readonly RecordVersion[],
+): AdoptedRecords<T>;
+```
+
+Since 1.0.0 · Deprecated: use [`data`](#data). It stays for compatibility.
+
+Instead of `records`, declare [a bridge to an existing list](../records.md#keep-an-existing-list). Check `typeof web.adoptRecords === "function"` first. `primary` is your original Pi Durable singleton token for `x.<module>.<name>`: version 1, conversation, latest, current, no migration. `versions` starts with exactly the existing scalar fields other than `id`. The first successful save binds this mode for the module. Unmodified pre-bridge code cannot load after that.
+
+### `AdoptedRecords`
+
+Since 1.0.0 · Experimental
+
+- `read(request, primary)` returns `Promise<RecordSnapshot | { drift: string }>`. A drift token means the primary no longer matches the stored fields. It is not a revision for saving.
+- `save(request, primary, revision, changes)` returns `Promise<RecordSnapshot>`. Use the [same changes](#conversationrecords) and the revision the person edited.
+- `reconcile(request, primary, drift)` returns `Promise<RecordSnapshot>`. Only after explicit review of a changed primary. Retain the added fields by id, and fill in committed defaults for new ids. Missing prior ids or invalid data stop the operation.
+- Each call requires the module's live `ConversationWebRequest`. Pass as `primary` the **exact result**, including `undefined`, of `await request.snapshot(token, request.conversation.id, request.context)` on that request with the declared token. Both writes require a non-GET `steer` or `owner` route and the turn. Do not nest these methods in a commit.
+
+### `RecordVersion`
+
+Since 1.0.0 · Experimental
+
+- `version`: the next integer from 1.
+- `fields`: the complete map of field names to [RecordField](#recordfield) declarations.
+- `migrate` (after 1): a literal default for each new required field, and no others. Add a reference as optional; a fixed id cannot work in every scope.
+- `ops` (after 1, managed only): a list of [RecordOp](#recordop) declarations **instead of** `migrate`.
+- `rewrite: true` (after 1, managed only): instead of defaults or ops, require [author-computed rows](../records.md#compute-a-migration) and `earlier: "refuse"`.
+- `indexes` (managed only): complete map of names to ordered lists of distinct fields. Omit to drop all indexes. For just an index change use `migrate: {}`.
+- `large: true` (managed only): increase the [budgets](limits.md#versioned-records) starting with this version.
+- `earlier` (after 1): `"project"` allows earlier code to edit its own fields through additions and renames; `"refuse"` requires this version or later once written.
+
+### `RecordOp`
+
+Since 1.0.0 · Experimental
+
+- `{ add: name, default: value }` (omit `default` for optional fields), `{ rename: name, to: name }` or `{ drop: name }`.
+- `{ convert: name }`: use the next required scalar type. A string source requires a typed `fallback`.
+- `{ split: name, to: names, separator: string, fallback?: string }` or `{ join: names, to: name, separator: string }`.
+- Only `add` and `rename` support `earlier: "project"`. See [operations and recovery](../records.md#change-a-schema). No callbacks.
+
+### `sharing`
+
+Since 1.0.0 · Experimental
+
+`web.sharing.read(request)` and `web.sharing.change(request, revision, change)` manage the native session tree, using only a live route request from this module. Both return `Promise<RecordSharingView>`. The same methods on `list.sharing` use the declaring module's own tree for that scope. Use an owner-only route for owner operations. A manager can act on a `steer` route. Writes require a non-GET request. See [sharing trees](../records.md#sharing-trees).
+
+### `RecordRole`
+
+Since 1.0.0 · Experimental
+
+`"read"`, `"edit"` or `"manage"` at a workspace or project. The host still checks the server role, session, request, turn and operation.
+
+### `RecordPlaceSource`
+
+Since 1.0.0 · Experimental
+
+`{ kind: "place" | "group"; id: string; access: "read" | "edit" }`. The id must name a native People place or owner-managed group. `access` caps an existing place role, or gives that role to members of the group. It cannot delegate Manage.
+
+### `RecordSharingChange`
+
+Since 1.0.0 · Experimental
+
+A single closed command. Use `create`, `rename`, `move`, `inherit`, `remove`, `grant`, `candidate`, `member`, `roster` or `session`. Only the owner can use `{ bind: placeId, source: RecordPlaceSource | null }` on a module's app tree or `{ limit: placeId, user, access: "edit" | "read" | "none" | null }` on any place. `null` clears that binding, limit or direct grant. Never send a caller id. See [command examples and limits](../records.md#sharing-trees).
+
+### `RecordSharingView`
+
+Since 1.0.0 · Experimental
+
+- `revision`: pass back the version reviewed. It is not a row revision.
+- `owner`: whether this request can use the owner controls.
+- `places`, `groups`: visible workspaces, projects and groups, with `controls` or `members` only where permitted. A place's `role` is the caller's role. The owner's `effective` rows show the strongest access and a source.
+- `native`: only for the owner on a module's app tree. `places` and `groups` give eligible sources as `{ id, name }`. Only the owner sees `controls.source` and the active `controls.limits` keyed by account id.
+- `recipients`: eligible people for this request. Only the owner sees the full directory.
+- `sessions`: only for an app tree and only for the owner. The session ids with explicit rules, their `place` (or `"private"`), `direct` full-account grants and `effective` readers. `otherSessions` lists ids already bound to other trees. Session-only invites remain separate.
+- `record`: the owner's report for `list.sharing.read(request, rowId)`, with the record's `id`, optional `place`, direct `groups` and `effective` readers.
+
+### `RecordRecipient`
+
+Since 1.0.0 · Experimental
+
+- `id`: eligible full account id for `{ grant: rowId, user: id, access }`.
+- `name`: that account's display name.
+
+### `RecordSnapshot`
+
+Since 1.0.0 · Experimental
+
+- `rows`: copies of the visible `{ id, fields }` in this version's schema. Only the declaring module's owner-only routes also get the `grants` map on each protected row and its optional `groups` map. In the declaring module a visible parent can supply a `place` id.
+- `revision`: opaque string. Save with the revision you edited, not one you fetch at save time.
+
+### `ConversationRecords`
+
+Since 1.0.0 · Experimental
+
+- `read(request)` returns `Promise<RecordSnapshot>` without changing storage.
+- `query(request, options?)` returns `Promise<RecordQueryResult>` for a [RecordQuery](#recordquery) with the same read checks as `read`, on both sides of a join.
+- `prior(request)` gives the declaring owner's route the stored snapshot with its `version` when a rewrite is pending. Do not use as a fallback for a failed read.
+- `rewritePage(request, { key, limit?, after?, restart? }, compute)` stages at most one [page of replacements](../records.md#stage-a-large-rewrite-in-pages). Use a stable `key` (1–64 ASCII letters, digits, `_` or `-`), 1–1,000 rows (`limit` defaults to 500), the previous `token` as `after` for checked continuation, or omit `after` to resume. `restart: true` replaces progress on a successful new page. `compute({ version, offset, rows })` returns `{ id, fields }[]` in input order or a promise for it. The result is a promise of `{ token, staged, total, ready, revision }`. Only a `ready` result can be committed with `saveRecords`.
+- `discardRewrite(request, token)` abandons that exact staged generation. Returns `Promise<void>`. Staging, abandoning and publishing all require the declaring module's owner-only write route, never a service or tool.
+- `save(request, revision, changes)` returns `Promise<RecordSnapshot>` after one atomic change. Supply an array of `{ add: fields }`, `{ replace: id, fields }` or `{ remove: id }`. Give all required fields each time. The host makes ids.
+- `recipients(request)` returns `Promise<RecordRecipient[]>` for a protected (`grants: true`) collection on the declaring module's live owner-only route (bound conversation route for conversation scope; owner-only route for app scope). Lists only eligible non-owner full accounts (`{ id, name }`), excluding session-invite accounts, pending invites and, for conversation-scoped collections, users who cannot see the bound conversation. Non-owner routes, other modules and tools are refused.
+- A protected collection also accepts `{ grant: id, user: accountId, access: "read" | "edit" | null }` (`null` revokes). Only the module's owner-only route can grant, move or add private protected rows. Use `{ grant: id, group, access }`, `{ place: id, parent }` or `{ add: fields, place }` for group and place sharing. A manager can add a row to a managed place through a declaring `steer` route. A reader cannot write. An editor can replace or remove that item.
+- `sharing.read(request, rowId?)` and `sharing.change(request, revision, change)` use the module's scoped [sharing tree](#sharing), only from this module's own routes. Only an owner-only route can ask for a row report.
+- Pass the original `ConversationWebRequest` (`WebRequest` also works for app scope) or a permitted tool's `api` (for `read`/`save`, not `recipients`). A route save needs a non-GET route with `"steer"` or `"owner"` access. Never nest a record operation inside a commit.
 
 ### `client`
 
 ```ts
-client(entry: string, options?: { access?: WebAccess }): void;
+client(entry: string, options?: { access?: WebAccess; transcript?: true; editor?: true; screens?: true }): void;
 ```
 
 Since 0.14.0 · Stable
 
-Sets the module's browser module. A module has one browser module at most.
+Sets the module's browser module. A module has one browser module at most. With a manifest (beta 5), the host starts the manifest's `browser.entry` at the end of the load, with its options, when the module did not call `client` itself: no call is needed.
 
 - `entry` is the name of a file or folder immediately beside the module. It must not be a link. [Names](names.md#browser-modules) gives the characters that it can have.
 - A `.js` or `.mjs` file is served alone.
 - A folder must have an `index.js`, which loads first and can import the other files of the folder.
 - `access` says whose tabs load it. The default is `"owner"`. See [`WebAccess`](#webaccess).
+- `transcript: true` requests session history and live tools in the [conversation or tool card](../views.md#conversation-the-transcript). `editor: true` requests the unsent draft in the [editor](../views.md#composer-the-message-box). `screens: true` requests [replacement screen controllers](../screen-replacements.md), file names and review navigation. These are experimental on Web. Use literal options. State what the module reads. The person must choose that view in **Appearance → Layout** on this device after reading the disclosure. An imported layout, an automatic choice or an older selection does not grant access. Switching away revokes the selection. These checks protect the public API, not against hostile code in the same page or process.
 
 [Browser modules](../browser-modules.md) tells you which files a folder serves, and when tabs load a new version.
 
@@ -152,22 +339,25 @@ Makes, lists, and ends the module's public links. Unlike the registering calls, 
 ### `provide`
 
 ```ts
-provide(service: object): void;
+provide(service: object, options?: { capability: string }): void;
 ```
 
 Since 0.22.0 · Experimental
 
 Offers other modules an object of this module's own: functions and values that they call with `web.use(module)`. A module provides one service, while it loads. When this version of the module goes (an edit, or the owner turns it off), its service goes too, and modules that listen with `onService` hear it. A service is what it says it is: it runs with the providing module's code, so check what other modules give it, as you check what a person gives a route. See [Extensions that work together](../services-settings.md#services).
 
+An optional `capability` lets peers find a service independently of its file name. Use `web.provide(service, { capability: "formatter" })`, `web.use("cap:formatter")` and `web.onService("cap:formatter", refresh)`. The name has 1 to 64 lowercase letters, digits and hyphens, starting with a letter. The first successfully loaded provider keeps its place through edits. If it stops providing, the next live provider takes its place. Failed edits change nothing. A capability is not a grant, proof of identity, or permission to receive secrets or private data.
+
 ### `use`
 
 ```ts
 use(module: string): unknown;
+use<T>(module: string): T | undefined;
 ```
 
 Since 0.22.0 · Experimental
 
-The service that a module offers now, by the module's name, or `undefined` while that module is off, still loading, or offers none. Ask again each time that you need it, and do not keep it: a reload replaces it. Check its shape before you call it, since another version of the module may offer another one.
+The service that a module offers now, by the module's name, or `undefined` while that module is off, still loading, or offers none. Ask again each time that you need it, and do not keep it: a reload replaces it. As with `pocket.use<Table>("fruit-table")` in the browser, `web.use<Table>("fruit-table")` tells the editor what you expect. It does not check a live provider. Without a type argument the result is `unknown`. Check its shape before you call it, since another version of the module may offer another one.
 
 ### `onService`
 
@@ -182,12 +372,26 @@ Calls `listener` when a module's service comes, changes (the module loads again)
 ### `settings`
 
 ```ts
-settings(fields: readonly SettingField[]): void;
+settings(fields: readonly SettingField[], options?: { access?: WebAccess }): void;
 ```
 
 Since 0.22.0 · Experimental
 
 Declares the module's settings, while it loads. Core keeps the owner's values in `config.json`, shows them in Menu → Extensions under the module, and checks each value against its field before it keeps it. A mistake in `fields` throws, so the module does not load and the Extensions sheet says why. See [`SettingField`](#settingfield) and [Extensions that work together](../services-settings.md#settings).
+
+`options.access` (experimental since 1.0.0) limits who reads the settings in the browser, and who hears that they changed: `"owner"`, `"steer"`, or `"view"`. The narrower of this and the `access` of [`client`](#client) holds. Without it, the people of `client` read them. Only the owner changes them.
+
+### `preferences`
+
+```ts
+preferences(fields: readonly (SettingField & { secret?: false })[]): void;
+```
+
+Since 1.0.0 · Experimental
+
+Declares a form of [personal preferences](../services-settings.md#personal-preferences) for this module's browser users. Call it once while loading, in a module that registers [`client`](#client). A bad field, a secret, a second declaration, or no browser module prevents the version from loading. On older servers check `typeof web.preferences === "function"`.
+
+Each person the browser module's `access` lets in reads and saves only their own choices, on all their devices. Use [`pocket.preferences`](pocket.md#preferences) and [`pocket.onPreferences`](pocket.md#onpreferences) in the browser. These fields are separate from [`settings`](#settings); they do not affect `web.setting` or `web.onSettings`.
 
 ### `setting`
 
@@ -243,12 +447,114 @@ Do not put text in `message` that this person must not see. Any other error that
 ### `onDispose`
 
 ```ts
-onDispose(dispose: () => unknown): void;
+onDispose(dispose: (reason: "reload" | "off" | "stop") => unknown): void;
 ```
 
 Since 0.14.0 · Stable
 
-Runs `dispose` when this version of the module goes: an edit replaces it, the owner turns it off, or the server stops. Stop timers and close connections there. `dispose` can return a promise. [Cleanups](../cleanups.md) tells you how long a stopping server waits for it.
+Runs `dispose` when this version of the module goes: an edit replaces it, the owner turns it off, or the server stops. The reason is `"reload"` for a replacement or discarded load, `"off"` when turned off or removed, and `"stop"` when the server stops. Older servers give no reason. Stop timers and close connections there. `dispose` can return a promise. [Cleanups](../cleanups.md) tells you how long a stopping server waits for it.
+
+## Depth features
+
+These members are there only while their depth feature is on. The features `recordsV2`, `agentFacets` and `universalKnots` are on by default. `ownedStores` and `depBuilder` are on by default on macOS and Linux, and off on Windows. The owner can turn each one off or on (`experimental.depth` in `config.json`, or a `PI_POCKET_DEPTH_*` variable), then restart. With the feature off, `web` has no such member: check that it is there before you call it. They are experimental and can change in any release. Their types are in `pi-pocket/api/owned-store`, `pi-pocket/api/agent-facet`, `pi-pocket/api/knots`, and `pi-pocket/api/dep-builder`.
+
+### `store`
+
+```ts
+store?<Q extends Record<string, OwnedQueryDef>>(spec: OwnedStoreSpec<Q>): OwnedStore<Q>;
+```
+
+Since 1.0.0 · Deprecated: use [`data`](#data), with the schema in the manifest. It stays a working alias.
+
+Opens the module's own SQLite store, with tables and queries from `pi-pocket/store`. Feature `ownedStores`.
+
+A drop-in opens only the store that its approval card showed. Before its code runs, Pi Pocket reads the declaration from the module's server files (`.ts`, `.mts`, `.cts`). It accepts a declaration with these parts:
+
+- The call is `web.store({ ... })`, `web.store?.({ ... })`, or a call of a name set to `web.store`: `const { store } = web`, `const s = web.store`, or `{ store }` in the parameters. `web` is the second parameter of the file's default export, any name `web`, or a name set to one of them (`const w = web`). A `store` call on another object does not count.
+- The argument is an object literal with `optIn: true`. `purpose`, `quotaMiB` and `durableIntents` are literals.
+- `tables` is an array literal. Each item is `table("name", { version: n, ... })` (or `defineTable`), `evolveTable(base, ...)` (one version above `base`), or a `const` set to one of them. The `const` can be in another server file of the module, exported by name and imported by a relative path with its extension (`import { Events } from "./notes/tables.ts"`).
+
+`withDurable(op, writeRows, durableOp)` saves rows and a host-declared Durable change together. `op` names one operation for good: give each operation its own id, such as a new UUID. An id that the store saw before gets a 409, and nothing is saved.
+
+A declaration with any other form, or two declarations that differ, count as made at run time: `web.store` refuses it, and nothing opens. A call in a helper that gets `web` under another name is not read. An npm release's review reads its files on its own terms.
+
+### `agentFacet`
+
+```ts
+agentFacet?(entry: string, options?: AgentFacetOptions): void;
+```
+
+Since 1.0.0 · Deprecated: use the manifest's `agent.entry`, which Pi Pocket reads as this.
+
+Declares the module's agent facet, a file in the module's own folder that runs in each session's agent process. Feature `agentFacets`. With a manifest, the host starts `agent.entry` at the end of the load, with `subagents` and `timeoutMs` from the manifest, when the module did not call `agentFacet` itself: no call is needed, and the entry loads once.
+
+### `agentRpc`
+
+```ts
+agentRpc?(handlers: Readonly<Record<string, AgentRpcHandler>>): void;
+```
+
+Since 1.0.0 · Experimental
+
+Answers the agent facet's server calls, by method. Feature `agentFacets`.
+
+### `defineKnotType`
+
+```ts
+defineKnotType?<S extends KnotSummary = KnotSummary>(spec: KnotTypeSpec<S>): KnotTypeHandle<S>;
+```
+
+Since 1.0.0 · Experimental
+
+Declares a knot type, `<module>.<name>`. Feature `universalKnots`.
+
+### `defineKnotInterface`
+
+```ts
+defineKnotInterface?(spec: KnotInterfaceSpec): void;
+```
+
+Since 1.0.0 · Experimental
+
+Declares a knot interface, `cap:<name>`. Feature `universalKnots`.
+
+### `knots`
+
+```ts
+readonly knots?: KnotsApi;
+```
+
+Since 1.0.0 · Experimental
+
+Knots, checked against the live role of the request or tool call. Feature `universalKnots`.
+
+## Beta 5
+
+These members are in every `web`. Until the release that lands them, each one throws, or rejects, with `feature_unavailable` (a 501 with `code: "feature_unavailable"` and the name of the feature). A module that calls one while it loads then does not load, with that error. Their types are in `pi-pocket/api/data` and `pi-pocket/api/manifest`.
+
+### `data`
+
+```ts
+readonly data: WebData;
+```
+
+Unreleased · Experimental
+
+The module's tables, declared in its manifest (`pocket.json`, or `package.json#piPocket`): `table(name)` for rows, queries and watches, `transaction(caller, writes)` for several tables in 1 step, `job(key, writes)` for work with no request, and `onReady(ready)`. The host picks each table's storage tier once, and never moves it.
+
+- **A write needs a route that can write.** A `transaction`, `put` or `delete` with a route request checks that route's access at `steer`, and refuses a `GET`. A route with `access: "view"` reads and never writes: its write answers 403. Give a route that writes the owner's default access or `access: "steer"`. When the module's own rule decides (a knot capability that the host checked before a knot action, or the owner's setting), write with a `job`.
+- **A job reads too.** The `tx` of a `job` has `get(table, key)` and `query(table, query)`: the module's own server code, with no request (a runner, also after a restart), so no person's role applies. It reads only the tables that a job may write (no row grants, no `ref`, no conversation scope), as they are committed now, and it queries only on an index: the `where` fields are the first fields of an index of the manifest (or of the key), and the `orderBy` fields come next in it. A job with reads alone and no key writes and records nothing.
+- **Mixed with `web.store` and `web.records`.** In the deprecation period a module can keep some names on `web.store` or `web.records` and use `web.data.table` for the others. The manifest declares them all in `data.tables`. Each name has 1 API: a name that both sides take does not load. The store tables of both sides are 1 store.
+
+### `native`
+
+```ts
+native<T = unknown>(addonName: string): T;
+```
+
+Unreleased · Experimental
+
+Loads a prebuilt native addon of this module, as `host.loadNativeAddon(web, addonName)` does. Throws `feature_unavailable` where machine builds are off.
 
 ## Requests
 
@@ -268,7 +574,11 @@ Since 0.32.0 · Experimental: a handler can also return a Web `Response` to stre
 
 ```ts
 interface WebRequest {
-    createSession(request: { cwd: string; title?: string }): Promise<{ id: number }>;
+    createSession(request: {
+        cwd: string;
+        title?: string;
+        place?: string;
+    }): Promise<{ id: number }>;
     archiveSession?(id: number, archived?: boolean): Promise<void>;
     folders?(): Promise<{ defaultCwd: string; favorites: string[] }>;
     readonly method: WebMethod;
@@ -298,7 +608,7 @@ What a handler gets.
 - Document operations recheck the current person. Retaining a request, its context, or a callback does not extend its lifetime: commits after disconnect or handler return are refused, and an unfinished callback rolls back. Await all writes before returning. These APIs are for module documents, not core's internal documents or a way to start model work.
 - An unbound catalog save has no source plan, turn, or spend checks. A bound commit also requires the source's current steering and turn rights.
 - Since 0.20.0 (experimental), `sessions()` gives the sessions that the person who asked can see now, as their session list shows them, archived ones too. See [`WebSession`](#websession). Use it to check the ids that a browser sends, and to keep data about sessions from people who cannot see them. Each call reads the list again.
-- Since 0.28.0 (experimental), `createSession` starts an ordinary session on owner-only routes. It refuses anyone but the owner. See [Execution environments for workspaces](../workspaces.md).
+- Since 0.28.0 (experimental), `createSession` starts an ordinary session on owner-only routes. It refuses anyone but the owner. Pass `place` (a native workspace or project id, or `"private"`) to restrict it in the creation commit. Otherwise a conversation route inherits the source session's rule. See [Execution environments for workspaces](../workspaces.md).
 - Since 0.31.0 (experimental), `archiveSession` archives or restores an ordinary session on owner-only routes, and `folders` returns `{ defaultCwd, favorites }` (the default folder and the owner's favorite folders) on owner-only routes. Both refuse anyone but the owner.
 
 ### `WebSession`
@@ -366,7 +676,7 @@ web.conversationRoute(
 
 The route checks its source and the signed-in person before the handler runs. The member checks them again when called and before returning. A target id requires visibility too. Missing conversations and PiP conversations are refused. Descendant sums and counts include only conversations the person can still see. A retained callback fails after the handler returns or the browser disconnects. There is no actor override. Do not broadcast the result to other people or keep it in a shared document: their visibility can differ.
 
-This addition does not change route access: people invited to one session still cannot use extension web routes. Viewers with access to all sessions can read through a GET route; no steering, turn, or spend check applies to this read. A gallery entry that needs this member sets `minPocket` to `0.28.0`.
+This addition does not change route access: session-only invitees still cannot use extension web routes. Full-account viewers can read through a GET route with `access: "view"` for a session they can see; no steering, turn, or spend check applies to this read. A gallery entry that needs this member sets `minPocket` to `0.28.0`.
 
 Each call reads usage documents and scans stored entries. It also reads the in-memory conversation tree. Cost grows with the stored history, including tool output, of the selected conversation and its descendants, not just their active context. Poll sparingly, not on each streamed token. The result is not an atomic snapshot: work can commit between the ledger and history reads or between conversations.
 
@@ -435,7 +745,7 @@ Since 0.16.0 · Stable
 
 `cwd` is since 0.19.0. It names an existing folder for the new session, as in [`host.linkedSessions.start`](host.md#linkedsessions). A blank `cwd` counts as no `cwd`. A relative `cwd` resolves against the folder of the server process, not the folder of the source. An older Pi Pocket ignores it.
 
-- `start` acts as the authenticated person and bound source, never the source's last requester. There is no actor override. Current seeing, steering, turn, plan, spend, team, model allow-list, and provider checks apply. The person must see all sessions to start one.
+- `start` acts as the authenticated person and bound source, never the source's last requester. There is no actor override. Current seeing, steering, turn, plan, spend, team, model allow-list, and provider checks apply. Only the owner or a full-account guest can start a linked session.
 - Explicit `thinking` must be a level that the model has; it is never silently lowered. Omission inherits the level of the source, lowered to one that the model has. Use `host.modelInfo` for effective choices.
 - Use a stable, module-namespaced key. A receipt belongs to the same clicking person; a key recorded for someone else is a 409. Starts and their initial message reuse the existing linked-session receipt and request ids. No source message or source attribution is changed.
 - `list` returns only linked sessions the clicking person can see. GET needs seeing, not driving. It exposes ids for human navigation, not for a model transcript. Other metadata keeps the shared-audience rule.
@@ -496,7 +806,7 @@ One setting.
 - `secret` (text only; on another type it throws): the value never leaves the server, nor does its `default`. The sheet shows only that it is set, and `pocket.settings` leaves both out. Use it for a key or a token.
 - `default`: the value until the owner sets one, and again after **Default** or **Clear**.
 
-A module declares 30 settings at most.
+A module declares up to 30 owner settings and 30 personal preferences. A preference cannot be secret. Its default applies until that person saves a value and again after they reset it.
 
 ### `SettingValue`
 
@@ -677,10 +987,10 @@ Since 0.14.0 · Stable
 Who can use a route, or whose tabs load a browser module.
 
 - `"owner"`, the default: the owner alone.
-- `"steer"`: the owner, and guests who can steer all sessions.
-- `"view"`: the owner, guests, and viewers who can see all sessions.
+- `"steer"`: the owner and full-account guests.
+- `"view"`: the owner, full-account guests and full-account viewers.
 
-A person invited to one session never can, because these parts belong to the whole app. The one exception is the built-in Diagrams browser module, which draws Mermaid and math in their replies. They get its browser module and no routes. Each route has its own `access`, so a browser module for everyone can call a route for the owner alone.
+A full account need not have access to every session. `web.conversationRoute` also checks access to the requested session. Session-only invitees cannot use extension routes or load your browser module. They can load selected built-in screens, such as Diagrams, but not their extension routes. Each route has its own `access`, so a browser module for everyone can call a route for the owner alone.
 
 `access` is the same for all methods. A POST route with `"view"` lets viewers change something through it, though they cannot steer a session. Give `"owner"` or `"steer"` to a route that changes things.
 

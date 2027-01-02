@@ -1,0 +1,11 @@
+{
+    "title": "Gondolin sandboxes",
+    "order": 350,
+    "default": "off",
+    "library": {
+        "group": "Work & safety",
+        "icon": "shield",
+        "line": "Run sessions in isolated virtual machines.",
+        "order": 160
+    }
+}

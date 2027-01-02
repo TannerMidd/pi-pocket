@@ -10,6 +10,7 @@ import {
     scoped,
     store,
 } from "./store.js";
+import { replaces, screenRows, useScreenIds } from "./screen-view.js";
 import { html, Icon, Loader, shortPath, Sheet, timeAgo } from "./ui.js";
 
 const SHARE_CACHE = "pocket-share";
@@ -89,41 +90,81 @@ export function ShareSheet({ share }) {
             deliver(created.id);
         });
 
-    return html`<${Sheet} title="Share to Pi" onClose=${closeSheet} size="form">
-        ${share.text && html`<p class="share-text">${share.text}</p>`}
+    const steer = canSteer();
+    const custom = replaces("share");
+    const idOf = useScreenIds();
+
+    const replace = () => {
+        const rows = screenRows("session", steer ? recent : [], (session) => ({
+            id: idOf(session.id),
+            label: session.title ?? "New session",
+        }));
+
+        return {
+            model: { recent: rows.list, loading: !sessionsLoaded, canStart: steer && !scoped() },
+            actions: {
+                start: () => canSteer() && !scoped() && startNew(),
+                visit(id) {
+                    const session = rows.find(id);
+
+                    if (
+                        session &&
+                        canSteer() &&
+                        store.state.sessions.some(
+                            (entry) => entry.id === session.id && !entry.archived,
+                        )
+                    ) {
+                        deliver(session.id);
+                    }
+                },
+            },
+        };
+    };
+
+    const content =
+        (share.text || share.files.length > 0) &&
+        html`${share.text && html`<p class="share-text">${share.text}</p>`}
         ${
             share.files.length > 0 &&
             html`<div class="attachments">
                 ${share.files.map((file) => html`<span class="chip">📎 ${file.name}</span>`)}
             </div>`
-        }
-        ${
-            !canSteer()
-                ? html`<p class="muted">You can view sessions here but not send to Pi.</p>`
-                : html`<p class="muted small">
-                    Opens as a draft — nothing sends automatically.
-                </p>
-                ${
-                    !scoped() &&
-                    html`<button class="list-item" onClick=${startNew}>
-                        <span><${Icon} name="plus" size=${15} /> New session</span>
-                        <span class="muted small mono">
-                            ${shortPath(recent[0]?.cwd ?? server?.defaultCwd, server?.home)}
-                        </span>
-                    </button>`
-                }
-                ${
-                    (!sessionsLoaded || recent.length > 0) &&
-                    html`<div class="group-title">Recent sessions</div>`
-                }
-                ${!sessionsLoaded && html`<${Loader} label="Loading sessions" />`}
-                ${recent.map(
-                    (session) =>
-                        html`<button class="list-item" onClick=${() => deliver(session.id)}>
-                            <span>${session.title ?? "New session"}</span>
-                            <span class="muted small">${timeAgo(session.updatedAt)}</span>
-                        </button>`,
-                )}`
-        }
-    <//>`;
+        }`;
+    const note = steer
+        ? html`<p class="muted small">Opens as a draft — nothing sends automatically.</p>`
+        : html`<p class="muted">You can view sessions here but not send to Pi.</p>`;
+    const fresh =
+        steer &&
+        !scoped() &&
+        html`<button class="list-item" onClick=${startNew}>
+            <span><${Icon} name="plus" size=${15} /> New session</span>
+            <span class="muted small mono">
+                ${shortPath(recent[0]?.cwd ?? server?.defaultCwd, server?.home)}
+            </span>
+        </button>`;
+    const list =
+        steer &&
+        (!sessionsLoaded || recent.length > 0) &&
+        html`<div class="group-title">Recent sessions</div>
+            ${!sessionsLoaded && html`<${Loader} label="Loading sessions" />`}
+            ${recent.map(
+                (session) =>
+                    html`<button class="list-item" onClick=${() => deliver(session.id)}>
+                        <span>${session.title ?? "New session"}</span>
+                        <span class="muted small">${timeAgo(session.updatedAt)}</span>
+                    </button>`,
+            )}`;
+
+    return html`<${Sheet}
+        title="Share to Pi"
+        replace=${replace}
+        onClose=${closeSheet}
+        size="form"
+        sections=${[
+            [custom ? null : "Content", content],
+            [custom ? null : "Note", note],
+            ["New", fresh],
+            ["Recent", list],
+        ]}
+    />`;
 }

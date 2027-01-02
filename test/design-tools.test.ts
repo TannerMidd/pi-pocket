@@ -6,14 +6,14 @@ import { after, before, test } from "node:test";
 import type { ConversationId, ToolRegistration } from "@earendil-works/pi-durable";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { readBundle } from "../src/server/design/bundle.ts";
-import { designRoutes, designTools } from "../src/server/design/index.ts";
+import { designRoutes, designTools } from "../src/server/extensions/design/tools.ts";
 import createArtifacts from "../src/server/extensions/artifacts.ts";
-import type { ConversationWebRequest, ExtensionWeb, PocketHost } from "../src/server/host.ts";
-import { createPublicFetch } from "../src/server/public-fetch.ts";
+import type { ConversationWebRequest, ExtensionWeb } from "../src/server/host.ts";
+import { creationHost } from "./creation-host.ts";
 
 let app: Awaited<ReturnType<typeof openApp>>;
 let conversation: ConversationId;
-const host = { fetchPublic: createPublicFetch() } as PocketHost;
+const host = creationHost();
 const content =
     '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><h1 data-pid="title">Design</h1>';
 
@@ -45,28 +45,19 @@ after(async () => {
 
 test("the bundle reader reads the committed version and refuses missing, foreign, or non-HTML artifacts", async () => {
     const snapshot = app.harness.snapshot.bind(app.harness);
-    const found = await readBundle(host, snapshot, conversation, "test", undefined, context);
+    const found = await readBundle(snapshot, conversation, "test", undefined, context);
 
     assert.equal(found.content, content);
     assert.equal(found.version, 1);
     await assert.rejects(
-        readBundle(host, snapshot, conversation, "../test", undefined, context),
+        readBundle(snapshot, conversation, "../test", undefined, context),
         /kebab/,
     );
-    await assert.rejects(
-        readBundle(host, snapshot, conversation, "test", 99, context),
-        /does not exist/,
-    );
-    await assert.rejects(
-        readBundle(host, snapshot, conversation, "test", NaN, context),
-        /positive/,
-    );
+    await assert.rejects(readBundle(snapshot, conversation, "test", 99, context), /does not exist/);
+    await assert.rejects(readBundle(snapshot, conversation, "test", NaN, context), /positive/);
     const other = await newSession(app);
 
-    await assert.rejects(
-        readBundle(host, snapshot, other, "test", undefined, context),
-        /does not exist/,
-    );
+    await assert.rejects(readBundle(snapshot, other, "test", undefined, context), /does not exist/);
 });
 
 test("the bundle reader returns the version's stored assets, byte for byte", async () => {
@@ -85,7 +76,7 @@ test("the bundle reader returns the version's stored assets, byte for byte", asy
     });
 
     const snapshot = app.harness.snapshot.bind(app.harness);
-    const found = await readBundle(host, snapshot, conversation, "assets", undefined, context);
+    const found = await readBundle(snapshot, conversation, "assets", undefined, context);
     const byName = new Map(found.assets.map((asset) => [asset.name, asset]));
 
     assert.deepEqual([...byName.keys()].sort(), ["css/site.css", "img/logo.png"]);
@@ -118,20 +109,16 @@ test("design_export writes a real HTML bundle to the default session-local path"
 });
 
 test(
-    "design_export writes a page PNG at Desktop or the exact custom size",
+    "design_export writes a page PNG at the exact custom size",
     { skip: !findBrowser() },
     async () => {
         const tool = designTools(host).find((item) => item.name === "design_export")!;
 
-        for (const [viewport, width, height] of [
-            ["desktop", 1920, 1080],
-            [{ width: 1280, height: 800 }, 1280, 800],
-        ] as const) {
-            const result = await call(tool, { id: "test", format: "png", viewport });
-            const png = await readFile((result.details as { path: string }).path);
+        const viewport = { width: 1280, height: 800 };
+        const result = await call(tool, { id: "test", format: "png", viewport });
+        const png = await readFile((result.details as { path: string }).path);
 
-            assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [width, height]);
-        }
+        assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1280, 800]);
     },
 );
 
@@ -155,6 +142,7 @@ test("the workspace export writes the file in a visible session's folder and ans
     assert.equal(method, "POST");
     const request = {
         body: { id: "test", format: "html" },
+        user: { id: "direct" },
         conversation: { id: conversation, cwd: work },
         snapshot: app.harness.snapshot.bind(app.harness),
         signal: new AbortController().signal,

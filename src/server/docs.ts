@@ -7,10 +7,8 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import {
     type CheckpointInfo,
-    type ConversationId,
     defineDoc,
     defineDocFamily,
-    type EntryId,
     type TaskId,
 } from "@earendil-works/pi-durable";
 import type { ManagedFolderProof } from "./managed-storage.ts";
@@ -301,6 +299,19 @@ export const WidgetLayoutsDoc = defineDoc<{
     ...rebased,
     scope: "session",
     initial: () => ({ users: {} }),
+});
+
+/** Admission receipts for indirect private work. No message, external ID or credential. A fork inherits none. */
+export const PrivateInputsDoc = defineDoc<{
+    items: Record<string, { sources: number[] } | { relay: string }>;
+}>({
+    kind: "pocket.private-inputs",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({ items: {} }),
 });
 
 /**
@@ -694,91 +705,13 @@ export const PublicLinksDoc = defineDoc<{ items: Record<string, PublicLink> }>({
     initial: () => ({ items: {} }),
 });
 
-export type SubagentRecord = {
-    conversationId: ConversationId;
-    /** Answers already reported to the parent: several messages can end in one answer, reported once. */
-    reported: EntryId[];
-    /** What the parent asked it last, the start of it, and when. */
-    asked?: string;
-    askedAt?: number;
-    /**
-     * When it last answered, or failed to (`failed`), what the parent asked, or, once it failed, a person's own message to
-     * it; and why it failed, or that it was stopped.
-     */
-    answeredAt?: number;
-    failed?: boolean;
-    error?: string;
-    /**
-     * The failure a person dealt with (seen, or dismissed), by its `answeredAt`: it needs nobody now. A later failure has
-     * a later time, so it needs them again.
-     */
-    dealtAt?: number;
-    /**
-     * When a person hid it from its parent's subagents bar: the time of the newest thing it had done then (its `askedAt`
-     * or `answeredAt`). It shows again once it does something newer, or someone opens it.
-     */
-    hiddenAt?: number;
-    /** The stall watch's marks for its current quiet spell (`extensions/subagents.ts`): since when, and what it did. */
-    stall?: { since: number; told?: true; stopped?: true; classified?: true };
-    /** How often the stall watch stopped its work since it last answered: 2 at most, then a person decides. */
-    stops?: number;
-    /** Who stopped its run: a person, its parent (`subagent stop`), or the stall watch. A new message clears it. */
-    stoppedBy?: "person" | "parent" | "deadline";
-};
-
-/** A subagent's report waiting to go to its parent: all those waiting go together, as one message. */
-export type PendingReport = { name: string; text: string; requestedBy?: string };
-
-/** Values codemode scripts keep with `store(key, value)`, read back with `load(key)` in later scripts. */
-export const CodemodeStoreDoc = defineDoc<{ values: Record<string, JsonValue> }>({
-    kind: "pocket.codemode-store",
-    version: 1,
-    ...rebased,
-    scope: "conversation",
-    history: "latest",
-    fork: "current",
-    initial: () => ({ values: {} }),
-});
-
-/** A conversation's named background subagents, and the reporter task of each message sent to them. */
-export const SubagentsDoc = defineDoc<{
-    agents: Record<string, SubagentRecord>;
-    reporters: Record<string, TaskId>;
-    /** Reports not yet sent to the parent. */
-    outbox?: PendingReport[];
-    /** The task sending them, while there is one. */
-    courier?: TaskId;
-    /** The task that looks for subagents at work that make no progress, while any is at work. */
-    stallWatch?: TaskId;
-    /**
-     * The batch taken from the outbox, kept until it has left the parent's queue, with the request id it goes with: a
-     * courier that stops before then leaves it to the next, which sends it again under that id, so it goes once.
-     */
-    sending?: {
-        request: string;
-        reports: PendingReport[];
-        /** A person took it out of the parent's queue (the queue's ×, or Stop): it is gone, not sent again. */
-        discarded?: true;
-    };
-    /** How many batches went so far, for their request ids. */
-    batches?: number;
-    /**
-     * Why the reports wait, while a spend limit holds them back: the parent would start a turn for them that its
-     * session, or whoever pays there, may not pay for. They go when the limit is raised.
-     */
-    held?: string;
-    /** An earlier build's names of the batch in the queue: no longer written, and cleared where found. */
-    delivering?: string[];
-}>({
-    kind: "pocket.subagents",
-    version: 1,
-    ...rebased,
-    scope: "conversation",
-    history: "latest",
-    // A fork starts without subagents: they belong to the conversation that spawned them.
-    fork: "initial",
-    initial: () => ({ agents: {}, reporters: {} }),
-});
+export {
+    type SubagentRecord,
+    type PendingReport,
+    SubagentsDoc,
+    REPORT_PREFIX,
+    STOPPED,
+} from "./api/subagent-runs.ts";
 
 export type ChatMessage = {
     /** Made from the client's request id, so a retried send does not post twice. */
@@ -892,34 +825,7 @@ export const DecisionsDoc = defineDoc<{ calls: Record<string, Decision> }>({
     initial: () => ({ calls: {} }),
 });
 
-/** The text a subagent report starts with; the UI renders these as report cards. */
-export const REPORT_PREFIX = "[subagent ";
-
-/** Why a subagent that was stopped did not answer, in its report and its record. */
-export const STOPPED = "stopped before it answered";
-
-/** Plan mode: while on, Pi reads and proposes, and anything that would change something is blocked. */
-export const PlanDoc = defineDoc<{ on: boolean; by?: string; at?: number }>({
-    kind: "pocket.plan",
-    version: 1,
-    ...rebased,
-    scope: "conversation",
-    history: "latest",
-    fork: "current",
-    initial: () => ({ on: false }),
-});
-
-/** A draft belongs to one session, independently of its Plan mode and of any fork or subagent. */
-export const PlanDraftDoc = defineDoc<{ text: string; rev: number; by?: string; at?: number }>({
-    kind: "pocket.plan-draft",
-    version: 1,
-    scope: "conversation",
-    history: "latest",
-    fork: "initial",
-    initial: () => ({ text: "", rev: 0 }),
-    // A replacement already contains the full draft. Do not retain earlier large copies as deltas.
-    checkpointWhen: () => true,
-});
+export { PlanDoc, PlanDraftDoc } from "./api/plan.ts";
 
 export type Schedule = {
     /** Short and stable: what people and Pi use to cancel it. */
@@ -1087,32 +993,7 @@ export const BackgroundCallDoc = defineDocFamily<{ attemptId: string; requestedB
     },
 );
 
-/** The last check of a goal: whether it passed, its exit code, and the end of its output. */
-export type GoalCheck = { passed: boolean; code: number; at: number; tail: string };
-
-/**
- * "Done when": Pi keeps working until a check command passes, up to `max` checks. `counted` holds the generation
- * tasks whose answer was checked already, so an answer replayed after a restart is not counted twice.
- */
-export type Goal = {
-    command: string;
-    by: string;
-    max: number;
-    tries: number;
-    status: "working" | "met" | "gave-up";
-    last?: GoalCheck;
-    counted: string[];
-};
-
-export const GoalDoc = defineDoc<{ goal?: Goal }>({
-    kind: "pocket.goal",
-    version: 1,
-    ...rebased,
-    scope: "conversation",
-    history: "latest",
-    fork: "initial",
-    initial: () => ({}),
-});
+export { type Goal, type GoalCheck, GoalDoc } from "./api/goals.ts";
 
 /**
  * What Pi spent for each person, in dollars: the work goes to whoever asked for it. `counted` is how much of each
@@ -1603,3 +1484,209 @@ export const RecallIndexDoc = defineDoc<RecallIndexState>({
         providers: [],
     }),
 });
+
+// ─── Knots (depth, `universalKnots` only): additive documents that beta 3 never reads ───
+
+/** A role that a knot role overlay adds. Only `participate`: `SharingDoc` keeps `read`, `edit`, and `manage`. */
+export type KnotOverlayRole = "participate";
+
+/**
+ * One `participate` overlay (`knot-roles.ts`). It never grants access alone: it upgrades a live `read` edge in the
+ * native tree of `SharingDoc` at the same place, for the same subject, with the same edge stamp.
+ */
+export type KnotRoleOverlay = {
+    placeId: string;
+    subjectKind: "user" | "group";
+    subjectId: string;
+    role: KnotOverlayRole;
+    edgeStamp: string;
+};
+
+/**
+ * The `participate` overlays, keyed `<placeId>:<subjectKind>:<subjectId>`. A companion of `SharingDoc`, so that
+ * `SharingDoc` stays valid for beta 3. Server-wide.
+ */
+export const KnotRolesDoc = defineDoc<{ overlays: Record<string, KnotRoleOverlay> }>({
+    kind: "pocket.knot-roles",
+    version: 1,
+    scope: "session",
+    initial: () => ({ overlays: {} }),
+    checkpointWhen: () => true,
+});
+
+/** A role that a knot grants directly, to a person or to a group of the native tree. */
+export type KnotGrantRole = Exclude<ThingRole, "none">;
+
+/** Where a knot keeps its payload. Only the envelope is the host's. */
+export type KnotStorageRef =
+    | { mode: "envelope" }
+    | { mode: "records"; module: string; collection: string; rowId: string }
+    | { mode: "store"; module: string; key: string }
+    | { mode: "durable-state"; docKey: string };
+
+/** One knot's envelope, as stored (`knot-catalog.ts`). Legacy widgets stay in `ThingsDoc`. */
+export type KnotRow = {
+    id: string;
+    type: string;
+    schemaVersion: number;
+    name: string;
+    description?: string;
+    ownerId: string;
+    placeId?: string;
+    conversationId?: number;
+    archivedAt?: number;
+    createdAt: number;
+    updatedAt: number;
+    revision: number;
+    summary: Record<string, string | number | boolean>;
+    storageRef: KnotStorageRef;
+    grants: Record<string, KnotGrantRole>;
+    groupGrants: Record<string, KnotGrantRole>;
+};
+
+/** A typed link from one knot to another (`knot-catalog.ts`), such as `blocks` or `cites`. */
+export type KnotLink = {
+    id: string;
+    from: string;
+    to: string;
+    rel: string;
+    createdBy: string;
+    createdAt: number;
+};
+
+/**
+ * Every knot envelope, by id, and the links between knots, by link id (`knot-catalog.ts`). Server-wide.
+ *
+ * Shipped in 1.0.0-beta.4 (owner decision, with Knots on by default): this kind is stored data from then on, so its
+ * kind, scope and shape stay. It holds at most `MAX_KNOTS` envelopes and scans in memory. A later release can move the
+ * envelopes to the Tier A collection `@pocket:knots` and the links to `@pocket:knot-links` for their indexes, joins and
+ * live deltas: that move reads this document and keeps it readable, it does not rename or drop it.
+ */
+export const KnotCatalogDoc = defineDoc<{
+    items: Record<string, KnotRow>;
+    links?: Record<string, KnotLink>;
+}>({
+    kind: "pocket.knot-catalog",
+    version: 1,
+    ...rebasedOnDelete,
+    scope: "session",
+    initial: () => ({ items: {}, links: {} }),
+});
+
+/** A deleted knot whose type still has to clean its payload up (`lifecycle.onDelete`). */
+export type KnotRetireJob = {
+    knotId: string;
+    type: string;
+    at: number;
+    attempts: number;
+    error?: string;
+};
+
+/** Cleanup jobs of deleted knots, by knot id: retried while their type loads (`knot-catalog.ts`). */
+export const KnotRetireDoc = defineDoc<{ jobs: Record<string, KnotRetireJob> }>({
+    kind: "pocket.knot-retire",
+    version: 1,
+    ...rebasedOnDelete,
+    scope: "session",
+    initial: () => ({ jobs: {} }),
+});
+
+// ─── Knots on indexed records (beta 5, design §2.2): additive documents that beta 4 never reads ───
+
+/**
+ * A host table of the records tier, as the records engine stores an app-scope set (`SavedRows`): `revision` changes with
+ * each commit that changes a row, and `rows` holds the rows by key. The server keeps its indexes in memory
+ * (`knot-store.ts`).
+ */
+export type KnotTableDoc<F extends KnotTableRow = KnotTableRow> = {
+    revision: string;
+    version: number;
+    schema: string;
+    rows: Record<string, F>;
+};
+
+/** A row of a host table: scalar fields only. */
+export type KnotTableRow = { [field: string]: string | number | boolean };
+
+/** A row of `@pocket:knots`: the scalar fields of `KnotRow`; `summary` and `storageRef` are JSON strings. */
+export type KnotEnvelopeFields = {
+    type: string;
+    schemaVersion: number;
+    name: string;
+    description?: string;
+    ownerId: string;
+    placeId?: string;
+    conversationId?: number;
+    archivedAt?: number;
+    createdAt: number;
+    updatedAt: number;
+    revision: number;
+    summary: string;
+    storageRef: string;
+};
+
+/** A row of `@pocket:knot-subjects`: 1 grant. The only authority for grants after the switch. */
+export type KnotSubjectFields = {
+    knot: string;
+    kind: "person" | "group";
+    subject: string;
+    role: KnotGrantRole;
+};
+
+/** A row of `@pocket:knot-links`, keyed by its `kln_` id. */
+export type KnotLinkFields = {
+    from: string;
+    to: string;
+    rel: string;
+    createdBy: string;
+    createdAt: number;
+};
+
+const knotTable = <F extends KnotTableRow>(kind: string, schema: string) =>
+    defineDoc<KnotTableDoc<F>>({
+        kind,
+        version: 1,
+        scope: "session",
+        initial: () => ({ revision: "", version: 1, schema, rows: {} }),
+        // A table can hold 32 MiB: a base now and then, not at every commit.
+        checkpointWhen: (_value: unknown, _ops: unknown, info: CheckpointInfo) =>
+            info.deltasSinceBase >= 256,
+    });
+
+/** `@pocket:knots`: the knot envelopes, after the switch (`KnotStoreDoc`). */
+export const KnotEnvelopesDoc = knotTable<KnotEnvelopeFields>(
+    "pocket.record-app.@pocket.knots",
+    "@pocket:knots",
+);
+/** `@pocket:knot-subjects`: 1 row per grant, after the switch. */
+export const KnotSubjectsDoc = knotTable<KnotSubjectFields>(
+    "pocket.record-app.@pocket.knot-subjects",
+    "@pocket:knot-subjects",
+);
+/** `@pocket:knot-links`: the links between knots, after the switch. */
+export const KnotLinksDoc = knotTable<KnotLinkFields>(
+    "pocket.record-app.@pocket.knot-links",
+    "@pocket:knot-links",
+);
+
+/**
+ * The switch marker `pocket.knot-store` (`KnotStoreMarker`, `api/data.ts`). Empty until the switch; 1 Durable commit
+ * writes `version: 2` and the counts, and from that commit the 3 tables above are the only authority for envelopes,
+ * grants and links. `KnotCatalogDoc` is never written again.
+ */
+export const KnotStoreDoc = defineDoc<{
+    version?: 2;
+    knots?: number;
+    links?: number;
+    subjects?: number;
+    at?: string;
+}>({
+    kind: "pocket.knot-store",
+    version: 1,
+    scope: "session",
+    initial: () => ({}),
+    checkpointWhen: () => true,
+});
+
+// The documents of owned stores (Track 2, depth): one barrel line, so that Track 2 never edits this file.
+export * from "./owned-store-docs.ts";

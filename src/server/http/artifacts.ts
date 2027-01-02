@@ -4,6 +4,7 @@
  * `publicArtifactBundle`) serves the same page, to anyone with its address. A bundle's files come from its manifest
  * (`artifactAssetResponse`).
  */
+import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { marked } from "marked";
@@ -86,7 +87,96 @@ function markdownTheme(query: URLSearchParams): string {
  * what a person picks or edits, the page's tweaks manifest, and a deck's slides. Only it can send them: the stand-in
  * `parent` passes the page's own messages for follow-ups and saved state, and nothing more down the line.
  */
-const ARTIFACT_BRIDGE = `
+/** Ephemeral single-use binding from a host pre-mount handoff to one bridged iframe response. */
+interface BridgeBinding {
+    /** Single-use secret embedded only inside `ARTIFACT_BRIDGE`'s closure, never in the URL. */
+    secret: string;
+    /** Exact normalized route key this handle was minted for. */
+    target: string;
+    /** Authenticated person who minted the handle. */
+    userId: string;
+    /** Timestamp for bounded GC of abandoned handles (never used for ordering). */
+    createdAt: number;
+}
+
+const BINDING_TTL_MS = 60_000;
+const MAX_BINDINGS = 512;
+const BRIDGE_HANDLE = /^[0-9a-f]{32}$/;
+const bridgeBindings = new Map<string, BridgeBinding>();
+
+function pruneBridgeBindings(now: number): void {
+    for (const [handle, entry] of bridgeBindings) {
+        if (now - entry.createdAt > BINDING_TTL_MS) {
+            bridgeBindings.delete(handle);
+        }
+    }
+}
+
+/** Mint an ephemeral non-authorizing lookup handle and its server-embedded single-use binding secret. */
+function mintBridgeBinding(target: string, userId: string): { handle: string; binding: string } {
+    const now = Date.now();
+
+    pruneBridgeBindings(now);
+
+    while (bridgeBindings.size >= MAX_BINDINGS) {
+        const oldest = bridgeBindings.keys().next().value;
+
+        if (oldest === undefined) {
+            break;
+        }
+
+        bridgeBindings.delete(oldest);
+    }
+
+    const handle = randomBytes(16).toString("hex");
+    const secret = randomBytes(16).toString("hex");
+
+    bridgeBindings.set(handle, { secret, target, userId, createdAt: now });
+
+    return { handle, binding: secret };
+}
+
+/** Atomically redeem a single-use binding secret for `target` and `userId`, or `undefined` when absent/invalid. */
+function takeBridgeBinding(
+    handle: string | null,
+    target: string,
+    userId: string,
+): string | undefined {
+    if (handle === null || !BRIDGE_HANDLE.test(handle)) {
+        return undefined;
+    }
+
+    const entry = bridgeBindings.get(handle);
+
+    if (entry === undefined) {
+        return undefined;
+    }
+
+    if (Date.now() - entry.createdAt > BINDING_TTL_MS) {
+        bridgeBindings.delete(handle);
+
+        return undefined;
+    }
+
+    if (entry.target !== target || entry.userId !== userId) {
+        return undefined;
+    }
+
+    bridgeBindings.delete(handle);
+
+    return entry.secret;
+}
+
+function artifactBridge(binding?: string): string {
+    const bind = binding === undefined ? "null" : JSON.stringify(binding);
+
+    return `
+    const bind = ${bind};
+
+    if (bind !== null) {
+        document.currentScript?.remove();
+    }
+
     const realParent = window.parent;
 
     if (realParent === window || self.origin !== "null") {
@@ -151,7 +241,7 @@ const ARTIFACT_BRIDGE = `
     });
     Object.defineProperty(window, "parent", { get: () => stand, configurable: false });
     rearm();
-    realPost({ type: "pocket-bridge" }, "*", [channel.port2]);
+    realPost(bind === null ? { type: "pocket-bridge" } : { type: "pocket-bridge", bind }, "*", [channel.port2]);
 
     return {
         realParent,
@@ -162,9 +252,12 @@ const ARTIFACT_BRIDGE = `
         },
     };
 `;
+}
 
 /** The bridge as a script tag, for the start of an HTML artifact. */
-const BRIDGE_TAG = `<script>(() => {${ARTIFACT_BRIDGE}})();</script>`;
+const bridgeTag = (binding?: string): string =>
+    `<script>(() => {${artifactBridge(binding)}})();</script>`;
+const BRIDGE_TAG = bridgeTag();
 
 /**
  * The artifact's HTML with `BRIDGE_TAG` first, before anything of the page can run. Only a doctype at the very start
@@ -173,10 +266,12 @@ const BRIDGE_TAG = `<script>(() => {${ARTIFACT_BRIDGE}})();</script>`;
  * (`<!-->`) otherwise than a pattern would, and a script that one hides would run before the bridge. A page with a
  * comment before its doctype so loads in quirks mode.
  */
-export function withBridge(html: string): string {
+export function withBridge(html: string, binding?: string): string {
     const start = /^\uFEFF?[\t\n\f\r ]*(?:<!doctype[^>]*>)?/i.exec(html)![0];
 
-    return start + BRIDGE_TAG + html.slice(start.length);
+    return (
+        start + (binding === undefined ? BRIDGE_TAG : bridgeTag(binding)) + html.slice(start.length)
+    );
 }
 
 // A child's bottom margin can collapse through the body, out of the body's own measure.
@@ -211,9 +306,10 @@ const RUN_SIZE = `<script>(() => {
  * replaces the page and reports its height, so the frame fits it. Like an artifact, it can reach the network, not the
  * app, and it has the same bridge (`ARTIFACT_BRIDGE`), which survives the page being replaced.
  */
-export const RUN_FRAME = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Preview</title></head><body><script>
+function buildRunFrame(binding?: string): string {
+    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Preview</title></head><body><script>
 (() => {
-    const bridge = (() => {${ARTIFACT_BRIDGE}})();
+    const bridge = (() => {${artifactBridge(binding)}})();
 
     if (bridge === undefined) {
         return;
@@ -238,6 +334,9 @@ export const RUN_FRAME = `<!doctype html><html><head><meta charset="utf-8"><meta
     bridge.realPost({ type: "pocket-run-ready" }, "*");
 })();
 </script></body></html>`;
+}
+
+export const RUN_FRAME = buildRunFrame();
 
 /**
  * The app's address with no scheme, for a bundle's `<base>`: the page keeps the scheme it came by, as a proxy that
@@ -257,8 +356,10 @@ export async function artifactResponse(
     bridge = true,
     /** A bundle root (or an HTML asset's directory), also used when the inline card fetches this page. */
     base?: string,
+    /** Single-use server bootstrap binding embedded only when `withBridge` runs. */
+    binding?: string,
 ): Promise<void> {
-    const headers = {
+    const headers: Record<string, string> = {
         "content-security-policy": ARTIFACT_CSP,
         "x-content-type-options": "nosniff",
         "referrer-policy": "no-referrer",
@@ -291,6 +392,7 @@ export async function artifactResponse(
     // a proxy that drops it), it goes in too, or a page could say hello itself and send follow-ups with no tap. Outside
     // a frame, it does nothing.
     const dest = response.req?.headers["sec-fetch-dest"];
+    const framed = dest !== "empty" && bridge && dest !== "document";
     // A deck as a page of its own still shows one slide at a time (`withDeck`). A script's fetch (the inline card) gets
     // the page as it was written: the card shows it as code, and runs it in the run frame, which has the bridge.
     const content =
@@ -298,7 +400,11 @@ export async function artifactResponse(
             ? found.content
             : !bridge || dest === "document"
               ? withDeck(found.content)
-              : withBridge(found.content);
+              : withBridge(found.content, binding);
+
+    if (framed && binding !== undefined) {
+        headers["cache-control"] = "no-store";
+    }
 
     return send(response, 200, content, "text/html; charset=utf-8", headers);
 }
@@ -356,13 +462,44 @@ export async function artifact(
         throw new HttpError(401, "Sign in first");
     }
 
+    const bindRequest =
+        response.req.method === "GET" &&
+        response.req.headers["x-pocket"] === "1" &&
+        response.req.headers["x-pocket-bridge"] === "bind" &&
+        capability === undefined &&
+        name === "";
+
     if (parts.length === 1 && parts[0] === "frame") {
-        return send(response, 200, RUN_FRAME, "text/html; charset=utf-8", {
-            "content-security-policy": ARTIFACT_CSP,
-            "x-content-type-options": "nosniff",
-            "referrer-policy": "no-referrer",
-            "cache-control": "no-cache",
-        });
+        if (bindRequest) {
+            return send(
+                response,
+                200,
+                JSON.stringify(mintBridgeBinding("/a/frame", user.id)),
+                "application/json; charset=utf-8",
+                {
+                    "cache-control": "no-store",
+                    "x-content-type-options": "nosniff",
+                },
+            );
+        }
+
+        const binding =
+            response.req.method === "GET"
+                ? takeBridgeBinding(query.get("_pb"), "/a/frame", user.id)
+                : undefined;
+
+        return send(
+            response,
+            200,
+            binding === undefined ? RUN_FRAME : buildRunFrame(binding),
+            "text/html; charset=utf-8",
+            {
+                "content-security-policy": ARTIFACT_CSP,
+                "x-content-type-options": "nosniff",
+                "referrer-policy": "no-referrer",
+                "cache-control": binding === undefined ? "no-cache" : "no-store",
+            },
+        );
     }
 
     if (id === undefined) {
@@ -376,6 +513,19 @@ export async function artifact(
         capability?.version ??
             (version === undefined || version === "latest" ? undefined : Number(version)),
     );
+    const target = JSON.stringify([conv, id, version ?? "latest"]);
+
+    if (bindRequest) {
+        const body =
+            found.meta.type === "html"
+                ? mintBridgeBinding(target, user.id)
+                : { handle: null, binding: null };
+
+        return send(response, 200, JSON.stringify(body), "application/json; charset=utf-8", {
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+        });
+    }
 
     // An asset capability must never mint a fresh lifetime for itself.
     const root =
@@ -396,6 +546,14 @@ export async function artifact(
     }
 
     const manifest = found.meta.versions.find((each) => each.version === found.version)!.assets;
+    const dest = response.req.headers["sec-fetch-dest"];
+    const binding =
+        response.req.method === "GET" &&
+        found.meta.type === "html" &&
+        dest !== "empty" &&
+        dest !== "document"
+            ? takeBridgeBinding(query.get("_pb"), target, user.id)
+            : undefined;
 
     await artifactResponse(
         response,
@@ -403,6 +561,7 @@ export async function artifact(
         query,
         true,
         Object.keys(manifest ?? {}).length > 0 ? bundleOrigin(response.req) + root : undefined,
+        binding,
     );
 }
 

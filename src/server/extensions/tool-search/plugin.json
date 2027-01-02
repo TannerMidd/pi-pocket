@@ -1,0 +1,12 @@
+{
+    "title": "Tool search",
+    "order": 340,
+    "default": "off",
+    "tools": ["tool_search"],
+    "library": {
+        "group": "Tools & system",
+        "icon": "search",
+        "line": "Find tools when a task needs them.",
+        "order": 300
+    }
+}

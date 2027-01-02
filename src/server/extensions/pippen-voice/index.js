@@ -1,7 +1,6 @@
 // Pippen voice's browser module: registers the local speech provider (`pocket.speech`) once set up, and provides the
 // owner's setup sheet. Audio streams as raw 24 kHz PCM16 mono chunks from `/api/x/pippen-voice/speak`, plays gaplessly
 // via Web Audio, reports live RMS levels (~30 Hz) to `onlevel`, and stops immediately on abort.
-import { Confirm } from "/model-confirm.js";
 
 export const pocketApi = 2;
 
@@ -521,7 +520,7 @@ const REMOVE_WORDS =
     "This deletes the Pippen voice engine and model from this server. No one can use Pippen voice until you download the model again.";
 
 export default function setup(pocket) {
-    const { html, useEffect, useState } = pocket;
+    const { Confirm, html, useEffect, useState } = pocket;
     const owner = pocket.me()?.role === "owner";
     /** Active playback stop callbacks: a reload or disable stops them at once. */
     const active = new Set();

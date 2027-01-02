@@ -1,0 +1,12 @@
+{
+    "title": "Surfaces",
+    "order": 310,
+    "default": "on-in-old-profiles",
+    "tools": ["ui"],
+    "library": {
+        "group": "Communication",
+        "icon": "tiles",
+        "line": "Show interactive cards in a conversation.",
+        "order": 130
+    }
+}

@@ -1,30 +1,26 @@
-// The work bar, above the message box: what this session's linked sessions (its workers) and its subagents do now, in
-// one bar. Folded, one line: a dot for each that runs or needs a person, the counts with what waits for a person first,
-// what waits first (else the newest step, else what the newest at work does), and how long the oldest has gone.
-// Unfolded, one list by state: wait for you, work, queued, failed; each row with its time, a worker's step and minutes
-// left, what it does now (its peek), what waits there, a Stop that asks once, and a call answered in place. Finished
-// work (done, stopped, a failure dealt with) is one line at the end, with Show and Clear. Nothing runs and nothing
-// needs a person: no bar.
+// The work bar, above the message box: what this session's linked sessions (its workers) and its subagents do now, and
+// what of them finished lately. This has the facts and what a person can do; a view (`work` in `views.js`) draws them.
+// The app asks before it stops one, and answers a call that waits. Pi Pocket's own view is `pocket-running` in
+// `src/server/extensions/`; without one a plain list shows. Nothing runs and nothing needs a person: no bar.
 import { useEffect, useRef, useState } from "preact/hooks";
+import { agentFacts, dismissAgent } from "./agent-facts.js";
 import { nowDoing, stepText } from "./agent-now.js";
-import { useOnScreen, wholeOnTile } from "./peeks.js";
+import { control, decisionProps } from "./control-view.js";
+import { stopPart, useQuestion } from "./board-frame.js";
+import { CallAnswer, RowCall } from "./call-parts.js";
+import { keeper } from "./facts.js";
+import { useOnScreen } from "./on-screen.js";
 import { fromServer } from "./seen.js";
 import { dismissFailures, needOf } from "./sessions.js";
-import { dismiss, newest, openSubagent, stateOf, SubagentModel, unresolved } from "./subagents.js";
-import { actions, api, attempt, canSteer, navigate, notify, openSheet, store } from "./store.js";
-import { openApproval } from "./transcript-approvals.js";
-import { clockTime, formatDuration, html, Icon, Spinner, timeAgo } from "./ui.js";
+import { newest, openSubagent, stateOf, unresolved } from "./subagents.js";
+import { api, attempt, canSteer, navigate, notify, openSheet, store } from "./store.js";
+import { html, Icon } from "./ui.js";
+import { renderView } from "./views.js";
 
 /** When each session's finished work was cleared in this browser, by the server's clock: newer work shows again. */
 const CLEARED_KEY = "pocket.workCleared";
 /** Finished work counts for this long after it ended, until it is cleared. */
 const ENDED_MS = 24 * 60 * 60_000;
-/** How many active rows the unfolded bar shows before offering a Show all toggle. */
-const ROW_CAP = 10;
-/** How many finished rows Show lists, the newest first. */
-const FINISHED_SHOWN = 5;
-
-const formatSpend = (amount) => `$${amount.toFixed(2)}`;
 
 const readMarks = (key) => {
     try {
@@ -44,24 +40,6 @@ function writeMark(key, id, at) {
 }
 
 const plural = (count, one, more = `${one}s`) => `${count} ${count === 1 ? one : more}`;
-
-const since = (ms) => formatDuration(Date.now() - fromServer(ms));
-
-function brief(ms) {
-    const minutes = Math.floor((Date.now() - fromServer(ms)) / 60_000);
-
-    if (minutes < 1) {
-        return since(ms);
-    }
-
-    return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-}
-
-function ago(ms) {
-    const said = ms === undefined ? undefined : timeAgo(fromServer(ms));
-
-    return said === undefined ? "" : said === "now" ? "just now" : `${said} ago`;
-}
 
 /** When a worker last changed: its last message, its run's end, or its stop (a long run's end is later than its start). */
 const changedAt = (session) =>
@@ -98,21 +76,6 @@ function workerState(session, jobs) {
 }
 
 const LIVE = new Set(["waiting", "working", "queued"]);
-/** A state's class: `queued` is taken by queued messages (`style.css`). */
-const look = (state) => (state === "queued" ? "in-queue" : state);
-/** The order of the states, in the dots, the counts, and the rows: what needs a person first. */
-const RANK = { waiting: 0, working: 1, queued: 2, failed: 3, stopped: 4, done: 5 };
-const MARKS = { waiting: "!", failed: "×", stopped: "■", done: "✓" };
-const COUNTS = {
-    waiting: (n, steer = true) =>
-        steer ? (n === 1 ? "1 waits for you" : `${n} wait for you`) : `${n} waiting`,
-    working: (n) => (n === 1 ? "1 works" : `${n} work`),
-    queued: (n) => `${n} queued`,
-    jobs: (n) => (n === 1 ? "1 runs a job" : `${n} run jobs`),
-    failed: (n) => `${n} failed`,
-    stopped: (n) => `${n} stopped`,
-    done: (n) => `${n} done`,
-};
 
 /** A step the worker said for this run (`team step`), with the minutes left when it knows them. */
 function stepOf(session, state) {
@@ -127,94 +90,11 @@ function stepOf(session, state) {
         return undefined;
     }
 
-    const text = stepText(step.text);
-
-    return step.eta === undefined ? { text, at: step.at } : { text, at: step.at, eta: step.eta };
-}
-
-/** The minutes left of a step, as the row draws it: overdue steps show "+Xm over" once past 2 minutes. */
-function leftOf(step) {
-    if (step?.eta === undefined) {
-        return undefined;
-    }
-
-    const left = Math.round((fromServer(step.eta) - Date.now()) / 60_000);
-
-    if (left >= 1) {
-        return `~${left} min left`;
-    }
-
-    return left <= -2 ? `+${Math.abs(left)}m over` : "due now";
-}
-
-/** Leaf ticking elapsed time: ticks every 1s under a minute, every 15s once past a minute, without re-rendering parents. */
-function Elapsed({ since: at, prefix = "" }) {
-    const [, tick] = useState(0);
-
-    useEffect(() => {
-        if (at === undefined) {
-            return;
-        }
-
-        let timer;
-
-        const schedule = () => {
-            const elapsed = Date.now() - fromServer(at);
-            const delay = elapsed < 60_000 ? 1000 : 15_000;
-
-            timer = setTimeout(() => {
-                tick((n) => n + 1);
-                schedule();
-            }, delay);
-        };
-
-        schedule();
-
-        return () => clearTimeout(timer);
-    }, [at]);
-
-    return `${prefix}${brief(at)}`;
-}
-
-/** Leaf ticking step ETA: refreshes every 15s without re-rendering the bar or sibling rows. */
-function StepEta({ step }) {
-    const [, tick] = useState(0);
-
-    useEffect(() => {
-        if (step?.eta === undefined) {
-            return;
-        }
-
-        const timer = setInterval(() => tick((n) => n + 1), 15_000);
-
-        return () => clearInterval(timer);
-    }, [step?.eta]);
-
-    const label = leftOf(step);
-
-    return label ? html`<span class="team-eta">${label}</span>` : null;
-}
-
-/** Why a worker stopped, in words: who, and the lead's reason or the limit. */
-function stopWords(stop) {
-    const note = stop.note ? `: ${stop.note}` : "";
-
-    switch (stop.by) {
-        case "person":
-            return `Stopped by ${stop.who ?? "a person"}${note}.`;
-        case "lead":
-            return `Stopped by its lead${note}.`;
-        case "spend":
-            return `Stopped: spend limit${note}.`;
-        case "interrupt":
-            return `Interrupted by ${stop.who ?? "a person"}${note}.`;
-        case "access":
-            return `Stopped: ${stop.who ?? "the person it worked for"} lost access.`;
-        case "deadline":
-            return `Stopped: no progress${note}.`;
-        default:
-            return "Stopped.";
-    }
+    return Object.freeze({
+        text: stepText(step.text),
+        at: fromServer(step.at),
+        eta: step.eta === undefined ? null : fromServer(step.eta),
+    });
 }
 
 const doing = (session) =>
@@ -251,7 +131,6 @@ function workerItem(session, jobs) {
         state,
         session,
         jobs,
-        step: stepOf(session, state),
         started: session.runAt,
         changed: changedAt(session),
         // A failure stands until it is seen: then it is finished work.
@@ -294,10 +173,10 @@ const busyOf = (item) =>
         : item.state === "working" || item.state === "waiting";
 
 /**
- * The confirm in the row: stop the run (and a worker's jobs when ticked), or only the jobs of an idle worker. A
+ * The question in the row: stop the run (and a worker's jobs when ticked), or only the jobs of an idle worker. A
  * subagent has no jobs of its own. Fetches `c/:id/background` lazily once when opened (zero background polling).
  */
-function StopConfirm({ item, onClose }) {
+function StopQuestion({ item, onClose }) {
     const idle = !busyOf(item);
     const hasJobs = item.kind === "session" && (item.session.background ?? 0) > 0;
     const [running, setRunning] = useState([]);
@@ -374,9 +253,9 @@ function StopConfirm({ item, onClose }) {
           ? `Stop “${item.title}”? Pi will be notified and won’t retry it.`
           : `Stop ${item.title}? Pi hears that you stopped it.`;
 
-    return html`<div class="team-confirm" role="group" aria-label=${`Stop ${item.title}`}>
-        <p>${question}</p>
-        ${
+    const fields = {
+        Title: html`<p>${question}</p>`,
+        Jobs:
             !idle &&
             (running.length > 0 || (hasJobs && !loadingJobs)) &&
             jobCount > 0 &&
@@ -387,574 +266,250 @@ function StopConfirm({ item, onClose }) {
                     onChange=${(event) => setAlsoJobs(event.currentTarget.checked)}
                 />
                 <span>Also stop ${jobWords}</span>
-            </label>`
-        }
-        <div class="team-confirm-actions">
-            <button class="button small" ref=${keep} disabled=${busy} onClick=${onClose}>
-                Keep
-            </button>
-            <button class="button small danger" disabled=${busy} onClick=${stop}>
-                <${Icon} name="stop" size=${12} /> ${idle ? "Stop jobs" : "Stop"}
-            </button>
-        </div>
-    </div>`;
-}
-
-/** Allow or deny a call from its row, as from its tile: a command that does not show whole opens instead. */
-function Approval({ approval }) {
-    const [busy, setBusy] = useState(false);
-    const { me, server } = store.state;
-    const own =
-        server?.approvalRule === "others" &&
-        me?.role !== "owner" &&
-        approval.requestedBy === me?.id;
-
-    const answer = (allow) => {
-        setBusy(true);
-        attempt(() => actions.approve(approval.id, allow)).finally(() => setBusy(false));
+            </label>`,
+        Cancel: html`<button class="button small" ref=${keep} disabled=${busy} onClick=${onClose}>
+            Keep
+        </button>`,
+        Confirm: html`<button class="button small danger" disabled=${busy} onClick=${stop}>
+            <${Icon} name="stop" size=${12} /> ${idle ? "Stop jobs" : "Stop"}
+        </button>`,
     };
+    const custom = control("team-confirm", fields, {
+        busy,
+        optional: { Icon: html`<${Icon} name="stop" size=${14} />` },
+    });
 
-    const open = html`<button
-        class="button small primary"
-        title="See it where it waits"
-        onClick=${(event) => openApproval(approval, event)}
-    >
-        Open
-    </button>`;
-
-    if (approval.form) {
-        return html`<div class="team-acts">
-            <button class="button small" disabled=${busy} onClick=${() => answer(false)}>
-                Decline
-            </button>
-            ${open}
-        </div>`;
-    }
-
-    return html`<div class="team-acts">
-        <button class="button small" disabled=${busy} onClick=${() => answer(false)}>Deny</button>
+    return html`<div class="team-confirm" role="group" aria-label=${`Stop ${item.title}`} ...${decisionProps(custom, "team-confirm", "team")}>
         ${
-            wholeOnTile(approval)
-                ? !own &&
-                  html`<button
-                      class="button small primary"
-                      disabled=${busy}
-                      onClick=${() => answer(true)}
-                  >
-                      Allow
-                  </button>`
-                : open
+            custom?.body ??
+            html`${fields.Title}${fields.Jobs}
+            <div class="team-confirm-actions">${fields.Cancel}${fields.Confirm}</div>`
         }
     </div>`;
 }
 
-/** Open what a row names: a worker's session, or a subagent (which marks a failure seen there). */
-const openItem = (item) => (item.kind === "session" ? navigate(item.id) : openSubagent(item.id));
+/** Whether Stop has something to stop there: the run, or a worker's jobs. */
+const stoppable = (item) =>
+    item !== undefined &&
+    (busyOf(item) || (item.kind === "session" && (item.session.background ?? 0) > 0));
 
-/** What a row's head says of its time and state (leaf ticking for live states). */
-function WhenOf({ item }) {
-    const { state, session, agent } = item;
+const kept = keeper();
+const local = (at) => (at === undefined ? null : fromServer(at));
 
-    if (state === "working") {
-        return item.started === undefined
-            ? "works"
-            : html`<${Elapsed} since=${item.started} prefix="works " />`;
-    }
-
-    if (state === "waiting") {
-        const at = session?.approval?.at ?? session?.card?.at;
-
-        return at === undefined ? "waits" : html`<${Elapsed} since=${at} prefix="waits " />`;
-    }
-
-    if (state === "queued") {
-        return "queued";
-    }
-
-    if (state === "stopped" && session?.stopped) {
-        return `stopped ${clockTime(new Date(fromServer(session.stopped.at)))}`;
-    }
-
-    const ended = session ? (session.endedAt ?? session.updatedAt) : agent.answeredAt;
-
-    return `${state} ${ago(ended)}`.trim();
-}
-
-function ItemRow({ item }) {
-    const { kind, state, session, agent, step } = item;
-    const [confirming, setConfirming] = useState(false);
-    const steer = canSteer();
-    const runningCount = kind === "session" ? (session.background ?? 0) : 0;
-    const queuedCount = kind === "session" ? (session.backgroundQueued ?? 0) : 0;
-    const activeJobs = Math.max(0, runningCount - queuedCount);
-    const stoppable = steer && (busyOf(item) || runningCount > 0);
-    const stopLabel = busyOf(item) ? `Stop ${item.title}` : `Stop the jobs of ${item.title}`;
+/** What a view gets of a worker or a subagent. Times are on this device's clock. */
+function factsOf(item) {
+    const { kind, key, id, title, state, session, agent } = item;
+    const own = kind === "session" ? null : agentFacts(agent);
     const call = kind === "session" ? session.approval : subagentCall(agent);
-    // A call that may be allowed from the row shows whole, never cut.
-    const whole = call !== undefined && wholeOnTile(call);
-    const tags =
-        kind === "session"
-            ? [
-                  session.queued > 0 && plural(session.queued, "message waits", "messages wait"),
-                  activeJobs > 0 && plural(activeJobs, "job runs", "jobs run"),
-                  queuedCount > 0 &&
-                      state !== "queued" &&
-                      plural(queuedCount, "heavy job queued", "heavy jobs queued"),
-                  session.spend >= 0.01 && formatSpend(session.spend),
-              ].filter(Boolean)
-            : [];
-    // A worker that waits on a card, not on a call.
-    const card = kind === "session" && !session.approval && session.card !== undefined;
-    // What a row shows is what Allow and Deny answer: a subagent's call from the session list when it has it.
-    const what =
-        kind === "session"
-            ? waitWords(session)
-            : call
-              ? `${call.tool} ${call.subject}`.trim()
-              : agent.approval
-                ? `${agent.approval.tool} ${agent.approval.subject}`.trim()
-                : "needs approval";
+    const stop = session?.stopped;
+    const step = session && stepOf(session, state);
 
-    const [dismissing, setDismissing] = useState(false);
-
-    // A subagent's failure dealt with: the one this row shows; a newer one stays, and the notice says so.
-    const dismissAgent = async () => {
-        setDismissing(true);
-        const answer = await attempt(() => dismiss(agent));
-
-        setDismissing(false);
-
-        if (answer?.newer === true) {
-            notify("info", `Not dismissed: ${agent.name} failed again since.`);
-        }
-    };
-
-    // What it would stop ended meanwhile: the confirm goes.
-    useEffect(() => {
-        if (!stoppable) {
-            setConfirming(false);
-        }
-    }, [stoppable]);
-
-    return html`<div class=${`agent-row team-row ${look(state)}`} data-peek=${item.id}>
-        <div class="team-line">
-            <button
-                class="agent-open"
-                aria-label=${`Open ${item.title}: ${state}`}
-                onClick=${() => openItem(item)}
-            >
-                <span class="agent-mark" aria-hidden="true">
-                    ${
-                        state === "working"
-                            ? html`<${Spinner} hidden=${true} />`
-                            : state === "queued"
-                              ? html`<${Icon} name="clock" size=${12} />`
-                              : MARKS[state]
-                    }
-                </span>
-                <span class="agent-main">
-                    <span class="agent-head">
-                        ${
-                            kind === "session" &&
-                            html`<span class="team-kind" title="Linked session">
-                                <${Icon} name="fork" size=${11} />
-                            </span>`
-                        }
-                        <span class=${`agent-name ${kind === "subagent" ? "mono" : ""}`}>
-                            ${item.title}
-                        </span>
-                        ${kind === "subagent" && html`<${SubagentModel} agent=${agent} />`}
-                        <span class="agent-when"><${WhenOf} item=${item} /></span>
-                    </span>
-                    ${
-                        step &&
-                        html`<span class="team-step">
-                            <span class="team-step-text">${step.text}</span>
-                            <${StepEta} step=${step} />
-                        </span>`
-                    }
-                    ${
-                        state === "working" &&
-                        html`<span class="agent-now">
-                            ${kind === "session" ? doing(session) : nowDoing(agent)}
-                        </span>`
-                    }
-                    ${
-                        state === "waiting" &&
-                        html`<span class="team-ask">
-                            <code class=${whole ? "whole" : ""}>
-                                <${Icon}
-                                    name=${card ? "artifact" : "shield"}
-                                    size=${11}
-                                />${what}
-                            </code>
-                            ${
-                                call?.reason &&
-                                html`<span class="team-ask-why">${call.reason}</span>`
-                            }
-                        </span>`
-                    }
-                    ${
-                        state === "queued" &&
-                        html`<span class="agent-now">
-                            ${plural(queuedCount || 1, "heavy job")} queued
-                        </span>`
-                    }
-                    ${
-                        state === "failed" &&
-                        html`<span class="agent-error">
-                            ${(kind === "session" ? session.failure : agent.error) ?? "It failed."}
-                        </span>`
-                    }
-                    ${
-                        state === "stopped" &&
-                        kind === "session" &&
-                        session.stopped &&
-                        html`<span class="team-why">${stopWords(session.stopped)}</span>`
-                    }
-                    ${
-                        kind === "subagent" &&
-                        agent.asked &&
-                        html`<span class="agent-asked">${agent.asked}</span>`
-                    }
-                    ${
-                        (tags.length > 0 || session?.worktree) &&
-                        html`<span class="team-tags">
-                            ${tags.map(
-                                (tag) => html`<span class="team-tag" key=${tag}>${tag}</span>`,
-                            )}
-                            ${
-                                session?.worktree &&
-                                html`<span class="team-tag mono" title="Its git worktree">
-                                    <${Icon} name="fork" size=${10} />${session.worktree.branch}
-                                </span>`
-                            }
-                        </span>`
-                    }
-                </span>
-            </button>
-            ${
-                stoppable &&
-                html`<button
-                    class="agent-stop"
-                    aria-label=${stopLabel}
-                    aria-expanded=${confirming}
-                    onClick=${() => setConfirming(!confirming)}
-                >
-                    <${Icon} name="stop" size=${13} />
-                    <span>Stop</span>
-                </button>`
-            }
-        </div>
-        ${state === "waiting" && steer && call && html`<${Approval} approval=${call} />`}
-        ${
-            state === "waiting" &&
-            !call &&
-            html`<div class="team-acts">
-                ${
-                    kind === "session" && session.card
-                        ? html`<button
-                              class="button small primary"
-                              onClick=${() => navigate(session.card.conversationId)}
-                          >
-                              Open card
-                          </button>`
-                        : html`<button class="button small primary" onClick=${() => openItem(item)}>
-                              Open
-                          </button>`
-                }
-            </div>`
-        }
-        ${
-            item.trouble &&
-            (kind === "session" || steer) &&
-            html`<div class="team-acts">
-                <button
-                    class="button small"
-                    disabled=${dismissing}
-                    onClick=${() =>
-                        kind === "session" ? dismissFailures([session]) : dismissAgent()}
-                >
-                    Dismiss
-                </button>
-            </div>`
-        }
-        ${
-            confirming &&
-            stoppable &&
-            html`<${StopConfirm} item=${item} onClose=${() => setConfirming(false)} />`
-        }
-    </div>`;
-}
-
-const STOPPED_BY = {
-    lead: " · stopped by its lead",
-    deadline: " · no progress",
-    spend: " · spend limit",
-    access: " · lost access",
-};
-
-/** A finished one, in a line: its mark, its name, and when it ended. */
-function FinishedRow({ item }) {
-    const stop = item.session?.stopped;
-    const who =
-        stop?.by === "person" && stop.who
-            ? ` · stopped by ${stop.who}`
-            : (STOPPED_BY[stop?.by] ?? "");
-
-    return html`<button
-        class=${`team-fin-row ${item.state}`}
-        data-peek=${item.id}
-        onClick=${() => openItem(item)}
-    >
-        <span class="agent-mark" aria-hidden="true">${MARKS[item.state]}</span>
-        ${
-            item.kind === "session" &&
-            html`<span class="team-kind" title="Linked session">
-                <${Icon} name="fork" size=${11} />
-            </span>`
-        }
-        <span class=${`team-fin-name ${item.kind === "subagent" ? "mono" : ""}`}>
-            ${item.title}${who}
-        </span>
-        <span class="team-fin-when"><${WhenOf} item=${item} /></span>
-    </button>`;
-}
-
-const openBoard = () => store.set({ board: "subagents", boardAgents: null });
-
-/** The line for finished work: how much, Show for the newest, and Clear for this browser. */
-function Finished({ items, onClear }) {
-    const [shown, setShown] = useState(false);
-    const list = useRef(null);
-    const count = (state) => items.filter((item) => item.state === state).length;
-    const words = ["done", "stopped", "failed"]
-        .filter((state) => count(state) > 0)
-        .map((state) => COUNTS[state](count(state)))
-        .join(" · ");
-    const newestFirst = [...items].sort((a, b) => b.changed - a.changed);
-    const rest = items.length - FINISHED_SHOWN;
-
-    useEffect(() => {
-        if (shown) {
-            list.current?.scrollIntoView({ block: "nearest" });
-        }
-    }, [shown]);
-
-    return html`<div class="team-finished" data-part="work-finished">
-        <div class="team-finished-line">
-            <span class="team-finished-words"><b>Finished:</b> ${words}</span>
-            <button
-                class="team-link"
-                aria-expanded=${shown}
-                onClick=${() => setShown(!shown)}
-            >
-                ${shown ? "Hide" : "Show"}
-            </button>
-            <button
-                class="team-link"
-                title="Put finished work away (this browser)"
-                onClick=${onClear}
-            >
-                Clear
-            </button>
-        </div>
-        ${
-            shown &&
-            html`<div class="team-fin-list" ref=${list}>
-                ${newestFirst
-                    .slice(0, FINISHED_SHOWN)
-                    .map((item) => html`<${FinishedRow} key=${item.key} item=${item} />`)}
-                ${
-                    rest > 0 &&
-                    html`<div class="team-fin-more">
-                        <span>${rest} more</span>
-                        ${
-                            items.some((item) => item.kind === "subagent") &&
-                            html`<button
-                                class="team-link"
-                                onClick=${openBoard}
-                            >
-                                Subagents board →
-                            </button>`
-                        }
-                    </div>`
-                }
-            </div>`
-        }
-    </div>`;
+    return kept.keep(key, {
+        key,
+        id,
+        kind,
+        title,
+        state,
+        listed: listed(item),
+        trouble: item.trouble,
+        runsJobs: item.running,
+        stoppable: stoppable(item),
+        // Else Stop is about its jobs alone.
+        busy: busyOf(item),
+        step: step ? kept.keep(`${key}.step`, step) : null,
+        started: local(item.started),
+        changed: fromServer(item.changed),
+        waitsSince: local(session?.approval?.at ?? session?.card?.at),
+        endedAt: local(session ? (session.endedAt ?? session.updatedAt) : agent.answeredAt),
+        now: state !== "working" ? null : session ? doing(session) : nowDoing(agent),
+        // The words of a call that can be answered from here are the app's: `parts["call:<key>"]`.
+        waits:
+            state !== "waiting"
+                ? null
+                : session
+                  ? waitWords(session)
+                  : (own.call ?? (call ? `${call.tool} ${call.subject}` : null)),
+        call: state === "waiting" && Boolean(call),
+        card: Boolean(session?.card) && !session.approval,
+        error: state === "failed" ? ((session ? session.failure : agent.error) ?? null) : null,
+        stoppedBy: stop?.by ?? null,
+        stoppedWho: stop?.who ?? null,
+        stoppedNote: stop?.note || null,
+        stoppedAt: local(stop?.at),
+        asked: own?.asked ?? null,
+        model: own?.model ?? "",
+        dismissing: own?.dismissing ?? false,
+        messages: session?.queued ?? 0,
+        jobs: Math.max(0, (session?.background ?? 0) - (session?.backgroundQueued ?? 0)),
+        heavyJobs: session?.backgroundQueued ?? 0,
+        spend: session?.spend ?? 0,
+        branch: session?.worktree?.branch ?? null,
+    });
 }
 
 /**
- * Reports a spend limit holds back: why they wait, and for the owner the way to raise it. They go once it is raised.
+ * What shows without a view: what runs or needs a person, with the ways to open, answer and stop it. It calls the
+ * parts, which are new functions at each draw: as components they would mount again each time.
  */
-function Held({ why }) {
-    const owner = store.state.me?.role === "owner";
-
-    return html`<div class="agents-held" role="status">
-        <span>Reports wait: ${why}.</span>
-        ${
-            owner
-                ? html`<button class="link" onClick=${() => openSheet({ type: "spend" })}>
-                      Raise it
-                  </button>`
-                : html`<span>They go once the owner raises it.</span>`
-        }
+function PlainWork({ model, actions, parts }) {
+    return html`<div class="agents-list">
+        ${model.held && html`<div role="status">Reports wait: ${model.held}.</div>`}
+        ${model.items
+            .filter((item) => item.listed)
+            .map(
+                ({ key, id, title, state, call, stoppable: stops }) => html`<div
+                    key=${key}
+                    class="plain-row"
+                    data-peek=${id}
+                >
+                    <button class="plain-open" onClick=${() => actions.open(key)}>
+                        <span>${title}</span>
+                        <span class="muted small">${state}</span>
+                        ${call && parts[`call:${key}`]()}
+                    </button>
+                    ${call && model.steer && parts[`answer:${key}`]()}
+                    ${
+                        stops &&
+                        model.steer &&
+                        (parts[`stop:${key}`]?.() ??
+                            html`<button class="button small" onClick=${() => actions.stop(key)}>
+                            Stop
+                        </button>`)
+                    }
+                    ${model.asking?.key === key && parts.Question()}
+                </div>`,
+            )}
     </div>`;
 }
 
-/** Leaf summary button: refreshes its accessible elapsed label every 15s without re-rendering any rows. */
-function BarSummary({
-    rows,
-    kindOf,
-    summary,
-    waiting,
-    named,
-    namedWords,
-    oldest,
-    hasOldest,
-    teamSpend,
-    open,
-    conversationId,
-}) {
-    const [, tick] = useState(0);
-
-    useEffect(() => {
-        if (!hasOldest) {
-            return;
-        }
-
-        const timer = setInterval(() => tick((n) => n + 1), 15_000);
-
-        return () => clearInterval(timer);
-    }, [hasOldest, oldest]);
-
-    const time = hasOldest ? brief(oldest) : undefined;
-    const label = `Work: ${summary || "reports wait"}${time ? `, at work ${time}` : ""}${namedWords && !open ? `. ${namedWords}` : ""}`;
-
-    return html`<button
-        class="agents-summary"
-        aria-label=${label}
-        aria-expanded=${open}
-        onClick=${() => store.set({ teamOpen: open ? null : conversationId })}
-    >
-        <span class="agents-dots" aria-hidden="true">
-            ${rows.slice(0, 6).map(
-                (row) =>
-                    html`<span
-                            class=${`agents-dot ${kindOf(row) === "jobs" ? "working" : look(row.state)}`}
-                        ></span>`,
-            )}
-            ${rows.length > 6 && html`<span class="agents-more">+${rows.length - 6}</span>`}
-        </span>
-        <span class=${`agents-count ${waiting ? "waiting" : ""}`}>
-            ${summary || "Reports wait"}
-        </span>
-        ${
-            named &&
-            !open &&
-            html`<span
-                class=${`agents-lead ${named.state === "waiting" ? "waiting" : ""}`}
-                data-peek=${named.id}
-            >
-                ${namedWords}
-            </span>`
-        }
-        ${teamSpend >= 0.01 && html`<span class="team-spend">${formatSpend(teamSpend)}</span>`}
-        ${hasOldest && html`<span class="team-time"><${Elapsed} since=${oldest} /></span>`}
-        <span class="agents-chevron"><${Icon} name="chevron" size=${14} /></span>
-    </button>`;
-}
-
-/** The bar, while it shows: watches its rows for peeks; leaf components tick their own elapsed clocks. */
-function Bar({ rows, finished, open, held, teamSpend, onClear }) {
+/** The bar while it shows: its frame, which keeps its rows' peeks live, whatever draws them. */
+function Bar({ items, finished, held, spend }) {
     const box = useRef(null);
-    const [showAll, setShowAll] = useState(false);
-    const live = rows.filter((row) => LIVE.has(row.state));
-    // A worker that ended while its jobs run counts as running a job: its row keeps its own state.
-    const kindOf = (row) =>
-        !LIVE.has(row.state) && row.state !== "failed" && row.running ? "jobs" : row.state;
-    const count = (kind) => rows.filter((row) => kindOf(row) === kind).length;
-    const summary = ["waiting", "working", "queued", "jobs", "failed"]
-        .filter((kind) => count(kind) > 0)
-        .map((kind) => COUNTS[kind](count(kind), canSteer()))
-        .join(" · ");
-    const waiting = count("waiting") > 0;
-    const working = rows.filter((row) => row.state === "working");
-    const newestFirst = [...working].sort((a, b) => (b.started ?? 0) - (a.started ?? 0));
-    // What the folded line names: what waits first, else the newest step, else the newest at work.
-    const stepped = working
-        .filter((row) => row.step !== undefined)
-        .sort((a, b) => (b.step.at ?? 0) - (a.step.at ?? 0));
-    const named = rows.find((row) => row.state === "waiting") ?? stepped[0] ?? newestFirst[0];
-    const oldest = Math.min(...working.map((row) => row.started).filter((at) => at !== undefined));
-    const hasOldest = Number.isFinite(oldest);
-    const conversationId = store.state.conversationId;
-    const visibleRows = showAll || rows.length <= ROW_CAP ? rows : rows.slice(0, ROW_CAP);
+    const question = useQuestion(
+        ({ item }, open, close) =>
+            open && item() && html`<${StopQuestion} item=${item()} onClose=${close} />`,
+    );
+    const { conversationId, me, teamOpen } = store.state;
+    const all = [...items.filter(listed), ...finished];
+    const latest = useRef(new Map());
+    const open = teamOpen === conversationId;
 
+    latest.current = new Map(all.map((item) => [item.key, item]));
     useOnScreen(box);
 
-    const tool = named?.agent?.approval?.tool;
-    const namedWords =
-        named &&
-        `${named.title}: ${
-            named.state === "waiting"
-                ? named.kind === "session"
-                    ? waitWords(named.session)
-                    : `needs approval${tool ? ` · ${tool}` : ""}`
-                : (named.step?.text ??
-                  (named.kind === "session" ? doing(named.session) : nowDoing(named.agent)))
-        }`;
+    const find = (key) => latest.current.get(key);
+
+    const actions = {
+        toggle: () => store.set({ teamOpen: open ? null : conversationId }),
+        /** Open what a row names: a worker's session, or a subagent (which marks a failure seen there). */
+        open(key) {
+            const item = find(key);
+
+            if (item) {
+                (item.kind === "session" ? navigate : openSubagent)(item.id);
+            }
+        },
+        card(key) {
+            const card = find(key)?.session?.card;
+
+            if (card) {
+                navigate(card.conversationId);
+            }
+        },
+        stop(key) {
+            if (canSteer() && stoppable(find(key))) {
+                question.ask(
+                    { key },
+                    { key, item: () => find(key), stands: () => stoppable(find(key)) },
+                );
+            }
+        },
+        dismiss(key) {
+            const item = find(key);
+
+            if (item?.trouble) {
+                void (item.kind === "session"
+                    ? dismissFailures([item.session])
+                    : dismissAgent(item.agent));
+            }
+        },
+        board: () => store.set({ board: "subagents", boardAgents: null }),
+        /** Raise the spend limit that holds reports back. */
+        raise: () => me?.role === "owner" && openSheet({ type: "spend" }),
+        /** Put finished work away, in this browser. */
+        clear() {
+            writeMark(
+                CLEARED_KEY,
+                conversationId,
+                Math.max(0, ...finished.map((item) => item.changed)),
+            );
+            store.set({});
+            notify("info", "Finished work put away here.");
+        },
+    };
+    const parts = { Question: question.Place };
+
+    for (const { key, kind, state, session, agent } of all) {
+        const approval = kind === "session" ? session.approval : subagentCall(agent);
+
+        if (state === "waiting" && approval) {
+            parts[`call:${key}`] = () =>
+                html`<${RowCall} key=${approval.id} approval=${approval} />`;
+            parts[`answer:${key}`] = () =>
+                canSteer() &&
+                html`<${CallAnswer} key=${approval.id} approval=${approval} name="team-acts" tag="div" />`;
+        }
+    }
+
+    for (const item of all) {
+        if (canSteer() && stoppable(item)) {
+            stopPart(
+                parts,
+                "team",
+                item.key,
+                `Stop ${busyOf(item) ? "" : "the jobs of "}${item.title}`,
+                question.asking?.key === item.key && !question.asking.closing,
+                actions.stop,
+            );
+        }
+    }
+
+    const facts = Object.freeze(all.map(factsOf));
+
+    kept.done();
+
+    const model = {
+        open,
+        steer: canSteer(),
+        owner: me?.role === "owner",
+        held: held || null,
+        spend,
+        items: facts,
+        asking: question.asking,
+    };
+    const has = (state) => all.some((item) => item.state === state);
+    const live = all.some((item) => LIVE.has(item.state));
 
     return html`<div
-        class=${`agents-bar team-bar ${open ? "open" : ""} ${live.length > 0 ? "busy" : ""} ${waiting ? "waiting" : ""}`}
+        class=${`agents-bar team-bar ${open ? "open" : ""} ${live ? "busy" : ""} ${has("waiting") ? "waiting" : ""}`}
         data-part="subagents-bar"
         ref=${box}
     >
-        <div class="agents-top">
-            <${BarSummary}
-                rows=${rows}
-                kindOf=${kindOf}
-                summary=${summary}
-                waiting=${waiting}
-                named=${named}
-                namedWords=${namedWords}
-                oldest=${oldest}
-                hasOldest=${hasOldest}
-                teamSpend=${teamSpend}
-                open=${open}
-                conversationId=${conversationId}
-            />
-        </div>
-        ${held && html`<${Held} why=${held} />`}
-        ${
-            open &&
-            (rows.length > 0 || finished.length > 0) &&
-            html`<div class="agents-list">
-                ${visibleRows.map((row) => html`<${ItemRow} key=${row.key} item=${row} />`)}
-                ${
-                    rows.length > ROW_CAP &&
-                    html`<div class="team-fin-more">
-                        <button
-                            class="team-link"
-                            onClick=${() => setShowAll(!showAll)}
-                        >
-                            ${showAll ? `Show fewer` : `Show all ${rows.length} rows`}
-                        </button>
-                    </div>`
-                }
-                ${finished.length > 0 && html`<${Finished} items=${finished} onClear=${onClear} />`}
-            </div>`
-        }
+        ${renderView(
+            "work",
+            () => html`<${PlainWork} model=${model} actions=${actions} parts=${parts} />`,
+            () => ({ model, actions, parts }),
+        )}
+        ${question.rescue}
     </div>`;
 }
 
 /**
  * This session's workers and subagents, while one runs, waits for a person, failed with nobody dealing with it, or a
- * worker's jobs run, and while a spend limit holds reports back. Finished work rides along as one line until cleared.
+ * worker's jobs run, and while a spend limit holds reports back. Finished work rides along until cleared.
  */
 export function TeamBar() {
-    const { sessions, conversationId, teamOpen, view } = store.state;
+    const { sessions, conversationId, view } = store.state;
     const workers = (sessions ?? []).filter(
         (session) => session.linkedFrom?.id === conversationId && !session.archived,
     );
@@ -964,12 +519,6 @@ export function TeamBar() {
         ...workers.map((session) => workerItem(session, undefined)),
         ...(view.subagents ?? []).map(subagentItem),
     ];
-    const teamSpend = workers.reduce((sum, session) => sum + (session.spend ?? 0), 0);
-    // Newest first in each state: at work by when it started, the rest by when they changed (an idle worker has no run).
-    const when = (item) => (LIVE.has(item.state) ? (item.started ?? item.changed) : item.changed);
-    const rows = items
-        .filter(listed)
-        .sort((a, b) => RANK[a.state] - RANK[b.state] || when(b) - when(a));
     const finished = items.filter(
         (item) =>
             !listed(item) &&
@@ -979,24 +528,15 @@ export function TeamBar() {
     );
     const held = view.subagentsHeld ?? view.linkedReportsHeld;
 
-    if (rows.length === 0 && !held) {
+    if (!items.some(listed) && !held) {
         return null;
     }
 
     return html`<${Bar}
-        rows=${rows}
+        key=${conversationId}
+        items=${items}
         finished=${finished}
         held=${held}
-        teamSpend=${teamSpend}
-        open=${teamOpen === conversationId}
-        onClear=${() => {
-            writeMark(
-                CLEARED_KEY,
-                conversationId,
-                Math.max(0, ...finished.map((item) => item.changed)),
-            );
-            store.set({});
-            notify("info", "Finished work put away here.");
-        }}
+        spend=${workers.reduce((sum, session) => sum + (session.spend ?? 0), 0)}
     />`;
 }

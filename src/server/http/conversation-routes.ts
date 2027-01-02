@@ -68,7 +68,9 @@ export async function conversationRoutes(
     const [, , third, fourth] = parts;
 
     if (third === "submit" && method === "POST") {
-        const body = await readJson<SubmitRequest>(request);
+        const { connection, checks, ...body } = await readJson<
+            SubmitRequest & { tab?: unknown; connection?: unknown; checks?: unknown }
+        >(request);
 
         if (typeof body.text !== "string" || typeof body.requestId !== "string") {
             throw new HttpError(400, "text and requestId are required");
@@ -77,6 +79,9 @@ export async function conversationRoutes(
         if (body.attachments !== undefined && !Array.isArray(body.attachments)) {
             throw new HttpError(400, "attachments must be a list");
         }
+
+        // Before it goes in: Pi may be at work on it before this answers.
+        app.customizations.submitting(id, user, body.requestId, body.tab, connection, checks);
 
         return json(response, 200, await app.commands.submit(id, user, body));
     }

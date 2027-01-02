@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Avatar, avatarBlob } from "../avatar.js";
 import { ago } from "../chat.js";
+import { reviewIndex } from "../review.js";
 import {
     actions,
     api,
@@ -408,7 +409,7 @@ function PeopleList() {
     const roleOf = (person) =>
         person.role === "owner" ? "Owner" : person.role === "viewer" ? "View only" : "Can steer";
 
-    return html`<div class="group">
+    return html`<div class="group" data-review-section="accounts">
         <div class="group-title people-group-head">
             <span>Who has access</span>
             <span class="people-list-count">${users.length}</span>
@@ -508,16 +509,38 @@ function PeopleList() {
 export function PeopleSheet() {
     const canInvite = canSteer() && !scoped();
 
-    return html`<${Sheet} title="People" onClose=${closeSheet} size="list">
+    const root = useRef(null);
+    const sections = [
+        canInvite && ["invite", "Invitations"],
+        ["accounts", "People"],
+        ["device", "Notifications"],
+    ].filter(Boolean);
+
+    return html`<${Sheet} title="People" onClose=${closeSheet} size="list" bodyRef=${root}>
+        ${reviewIndex("account", sections, root, closeSheet)}
         ${
             canInvite &&
-            html`<button class="button primary wide" onClick=${() => openSheet({ type: "invite" })}>
+            html`<button
+                class="button primary wide"
+                data-review-section="invite"
+                onClick=${() => openSheet({ type: "invite" })}
+            >
                 <${Icon} name="plus" size=${16} /> Invite someone
+            </button>`
+        }
+        ${
+            !scoped() &&
+            html`<button
+                class="button wide"
+                onClick=${() => openSheet({ type: "record-share", id: "spaces", module: "@pocket" })}
+            >
+                Workspaces & groups…
             </button>`
         }
         <${PeopleList} />
         <button
             class="button ghost wide sheet-footer"
+            data-review-section="device"
             onClick=${() => openSheet({ type: "notifications" })}
         >
             Notifications on this device…

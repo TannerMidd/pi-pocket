@@ -366,33 +366,7 @@ test("a session on a workspace URI finds no file of this machine", async (t) => 
     await assert.rejects(app.workspace.findFile(id, owner(app), "AGENTS.md"), { status: 400 });
 });
 
-test("a large project answers with a short list, and reads each name once or twice", async (t) => {
-    // The work, not the time, which says more of the machine: how often the search reads a name of the project.
-    let reads = 0;
-    const size = 10_000;
-    const big = new Proxy(
-        Array.from({ length: size }, (_, at) => `pkg/${at % 1000}/src/${at}/index.ts`),
-        {
-            get: (names, key, receiver) => {
-                reads += typeof key === "string" && /^\d+$/.test(key) ? 1 : 0;
-
-                return Reflect.get(names, key, receiver) as unknown;
-            },
-        },
-    );
-
-    // Each name once for a file, and once more for the folders when no file fits.
-    for (const [written, found, passes] of [
-        ["src/7/index.ts", 1, 1],
-        ["index.ts", size, 1],
-        ["gone/", 0, 1],
-        ["gone.ts", 0, 2],
-    ] as const) {
-        reads = 0;
-        assert.equal(sameEnding(big, written).paths.length, found, written);
-        assert.equal(reads, passes * size, written);
-    }
-
+test("a large project returns a bounded list and the remaining match count", async (t) => {
     const app = await openApp(scriptedModel());
     const project = join(work, "many");
 

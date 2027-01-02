@@ -1,4 +1,4 @@
-// The first-run walkthrough: what Pi Pocket can do, a screen at a time, with everything off until its owner turns it on.
+// The first-run walkthrough: what Pi Pocket can do, a screen at a time.
 // Each choice applies as it is made, so leaving at any screen loses nothing. `onboarding.js` says when it shows.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
@@ -39,7 +39,7 @@ function focusApp() {
     const pane = document.querySelector(".pane");
     const start = matchMedia("(pointer: coarse)").matches
         ? null
-        : pane?.querySelector(".composer textarea, .splash-launcher");
+        : pane?.querySelector(".composer :is(textarea, [data-composer-input]), .splash-launcher");
 
     if (focusLost()) {
         (start ?? pane?.querySelector("button"))?.focus({ preventScroll: true });
@@ -67,7 +67,7 @@ function Welcome() {
                       See everything Pi Pocket can do, and change what is on.
                   <//>`
                 : html`<${Heading} title="Welcome to Pi Pocket">
-                      Pi Pocket starts as stock Pi. You choose what it does, one feature at a time.
+                      App changes with Pi, update checks and the app’s own screens start on. You can turn each one off.
                   <//>`
         }
     </div>`;
@@ -77,8 +77,8 @@ function Provider({ listed, signedIn }) {
     const [adding, setAdding] = useState(false);
     const done = signedIn.length > 0 && !adding && !store.state.auth;
 
-    // One more signed in: the list has done its work.
-    useEffect(() => setAdding(false), [signedIn.length]);
+    // One more signed in: close the list before a click on the new button can open it again.
+    useLayoutEffect(() => setAdding(false), [signedIn.length]);
     // The button just used went with the list, or brought it: the keys go on from the top of the screen.
     useLayoutEffect(() => {
         if (focusLost()) {
@@ -397,8 +397,6 @@ export function Walkthrough() {
     }
 
     const last = at === steps.length - 1;
-    // What a new profile has on by itself is no choice of anyone.
-    const bare = !store.state.server?.choices?.on.some((file) => file !== "updates.ts");
     // Signing in is what that screen is for: going on without it is the quiet way.
     const passing = id === "provider" && signedIn.length === 0;
     const forward = last
@@ -471,7 +469,7 @@ export function Walkthrough() {
                         aria-disabled=${ending || undefined}
                         onClick=${end}
                     >
-                        ${bare ? "Skip, keep stock Pi" : "Skip"}
+                        Skip
                     </button>`
                 }
                 <button

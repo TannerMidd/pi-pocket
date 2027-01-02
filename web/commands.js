@@ -1,11 +1,10 @@
 // Slash commands in the message box ("/compact", "/model sonnet", …). They run here in the app and are never sent to Pi.
-import { browserAvailable, openInBrowser, toggleBrowser } from "./browser.js";
-import { artifactsAvailable, featureOn } from "./features.js";
-import { filesAvailable, toggleFiles } from "./files-panel.js";
+import { browserModuleState, extensionLauncherItems } from "./extension-ui.js";
+import { openFind } from "./find-open.js";
+import { launcherCommands } from "./panel-dock.js";
 import { branchAvailable } from "./sheets/branch.js";
-import { memoryAvailable, remember } from "./sheets/memory.js";
-import { togglePeeks } from "./peeks.js";
-import { askPip, openPip, pipAvailable } from "./pip.js";
+import { safeMode } from "./safe-mode.js";
+import { openActions } from "./session-actions.js";
 import {
     actions,
     collab,
@@ -25,40 +24,15 @@ import {
     paletteOf,
     THEMES,
 } from "./theme.js";
+import { featureOn } from "./store-state.js";
 import { trustAvailable } from "./trust.js";
-import { copyText, formatTokens, formatWhen, modelLabel, replyText, shortPath } from "./ui.js";
+import { copyText, formatTokens, modelLabel, replyText, shortPath } from "./ui.js";
 
 const agent = () => store.state.view.agent;
 const isSession = () => store.state.view.conversation?.kind === "session";
 
-/** Plan mode needs its extension, which the owner can turn off. */
-export const planAvailable = () => store.state.server?.extensions?.includes("pocket-plan") === true;
-/** Scheduled messages need theirs, and a session; so do goals. */
-export const schedulesAvailable = () =>
-    isSession() && store.state.server?.extensions?.includes("pocket-schedules") === true;
 export const freehandOn = () =>
     store.state.server?.extensions?.includes("pocket-freehand") === true;
-const goalsAvailable = () =>
-    isSession() && store.state.server?.extensions?.includes("pocket-goals") === true;
-
-/** Webhooks need the triggers extension; so does watching a PR, which is for sessions other than PiP. */
-export const triggersOn = () =>
-    store.state.server?.extensions?.includes("pocket-triggers") === true;
-export const watchAvailable = () =>
-    isSession() &&
-    !store.state.view.conversation?.pip &&
-    !worktreeReleasedOf(store.state.conversationId) &&
-    triggersOn();
-
-/** Watch this session's pull request (its branch's, or `pr`), and say what that means. */
-export async function watchPr(pr) {
-    const { number } = await actions.watchPr(pr);
-
-    notify(
-        "info",
-        `Watching PR #${number}: Pi hears when its checks fail, it has conflicts, or reviewers comment, until it is merged.`,
-    );
-}
 
 /** How long a list of prompt templates is used before it is fetched again: someone may be writing one. */
 const TEMPLATES_FOR_MS = 30_000;
@@ -189,6 +163,14 @@ async function setThinking(arg) {
     await actions.configure({ thinkingLevel: level });
 }
 
+/** What the open session's menu does for a new session in its folder: null where that is not what `/new` alone means. */
+function newHere() {
+    const { sessions, conversationId } = store.state;
+    const session = sessions.find(({ id }) => id === conversationId);
+
+    return session && session.cwd === agent()?.cwd ? openActions()("new-here") : null;
+}
+
 async function newSession(arg) {
     if (arg === "" && worktreeReleasedOf(store.state.conversationId)) {
         return openSheet({ type: "cwd", mode: "new" });
@@ -277,6 +259,7 @@ const COMMANDS = [
         args: "[folder]",
         description: "Start a new session in this folder",
         available: () => !scoped(),
+        own: newHere,
         run: newSession,
     },
     {
@@ -298,92 +281,19 @@ const COMMANDS = [
                 ? openSheet({ type: "cwd", mode: "change" })
                 : actions.configure({ cwd: pathFrom(arg) }),
     },
-    {
-        name: "plan",
-        feature: ["plan", "Plan mode"],
-        description: "Plan mode on or off: Pi reads and proposes, and changes nothing",
-        available: () => planAvailable() && isSession(),
-        run: async () => {
-            const on = !store.state.view.plan?.on;
-
-            await actions.setPlan(on);
-            notify(
-                "info",
-                on
-                    ? "Plan mode is on: Pi proposes a plan and changes nothing until you approve it."
-                    : "Plan mode is off.",
-            );
-        },
-    },
-    {
-        name: "schedule",
-        feature: ["schedules", "Scheduled messages"],
-        args: "<when> <message>",
-        description:
-            "Send Pi a message later or on repeat: in 2h …, tomorrow 9:00 …, every weekday 8:00 …",
-        available: schedulesAvailable,
-        run: async (arg) => {
-            if (arg === "") {
-                return openSheet({ type: "schedules" });
-            }
-
-            const added = await actions.schedule(arg);
-
-            notify("info", `Scheduled for ${formatWhen(added.next)}.`);
-        },
-    },
-    {
-        name: "remember",
-        feature: ["memory", "Memory"],
-        args: "<lesson>",
-        description: "Keep a lesson for Pi in every session of this project",
-        available: () => memoryAvailable() && store.state.me?.role !== "viewer",
-        run: async (arg) => {
-            if (arg === "") {
-                return openSheet({ type: "memory" });
-            }
-
-            const lesson = await remember(arg);
-
-            notify(
-                "info",
-                lesson.pending
-                    ? "Remembered. Pi uses it once the owner approves it."
-                    : "Remembered. Pi gets it from its next message.",
-            );
-        },
-    },
-    {
-        name: "until",
-        feature: ["goals", "Done when"],
-        args: "<command>",
-        description: "Pi keeps going until a check passes, such as npm test (5 checks at most)",
-        available: goalsAvailable,
-        run: async (arg) => {
-            if (arg === "") {
-                throw new Error("Say which command has to pass, such as /until npm test.");
-            }
-
-            await actions.setGoal(arg);
-            notify("info", `Pi keeps going until ${arg} passes, checked after each answer.`);
-        },
-    },
-    {
-        name: "watch",
-        feature: ["triggers", "Triggers"],
-        args: "[PR number or URL]",
-        description:
-            "Watch this session's pull request: Pi fixes failed checks and answers reviews until it is merged",
-        available: watchAvailable,
-        run: (arg) => watchPr(arg),
-    },
+    // Commands of shipped modules, placed here by the IDs of their own launcher actions.
+    { item: "core:plan" },
+    { item: "core:schedule" },
+    { item: "core:memory" },
+    { item: "core:until" },
+    { item: "core:watch-command" },
     { name: "stop", description: "Stop the current run", run: () => actions.abort() },
     { name: "copy", description: "Copy Pi’s last reply", run: copyLast },
     {
         name: "find",
         args: "[text]",
         description: "Find in this session’s messages",
-        run: (arg) => openSheet({ type: "find", query: arg }),
+        run: (arg) => void openFind(arg),
     },
     { name: "session", description: "Show the model, context use, and cost", run: showSession },
     {
@@ -403,53 +313,15 @@ const COMMANDS = [
         run: () => openSheet({ type: "chat" }),
     },
     {
-        name: "browser",
-        feature: ["browser", "Browser"],
-        args: "[address]",
-        description: "Open the browser Pi uses, or an address in it, such as localhost:5173",
-        available: browserAvailable,
-        run: (arg) => (arg === "" ? toggleBrowser() : openInBrowser(arg)),
-    },
-    {
-        name: "files",
-        description: "Show or hide the Files tile: the folder's files, and what changed",
-        available: filesAvailable,
-        run: () => toggleFiles("files"),
-    },
-    {
-        name: "changes",
-        description: "Review the folder's uncommitted changes, file by file",
-        available: filesAvailable,
-        run: () => toggleFiles("changes"),
-    },
-    {
         name: "branch",
         args: "[name]",
         description: "Switch the folder to another git branch, or make one",
         available: branchAvailable,
         run: (arg) => openSheet({ type: "branch", query: arg }),
     },
-    {
-        name: "pip",
-        feature: ["pip", "PiP"],
-        args: "[message]",
-        description: "Open PiP, your assistant over every session, or ask it something",
-        available: pipAvailable,
-        run: (arg) => (arg === "" ? openPip() : askPip(arg)),
-    },
-    {
-        name: "peek",
-        description: "Show or hide peek tiles: other sessions' live work beside this one",
-        available: () => store.state.server?.peeks === true,
-        run: () => togglePeeks(),
-    },
-    {
-        name: "artifacts",
-        feature: ["artifacts", "Artifacts"],
-        description: "Show artifacts",
-        available: artifactsAvailable,
-        run: () => openSheet({ type: "artifacts" }),
-    },
+    { item: "core:pip" },
+    { item: "core:peeks" },
+    { item: "core:artifacts" },
     {
         name: "login",
         description: "Sign in to a model provider",
@@ -551,10 +423,84 @@ function extensionCommands() {
         }));
 }
 
-const available = () => [
-    ...COMMANDS.filter((command) => command.available?.() ?? true),
-    ...extensionCommands(),
-];
+/**
+ * What a person can run now: the app's own commands, the server's, then those of modules here. A command of one of the
+ * app's own modules that has a place in `COMMANDS` (`item`) shows there, and wins over a template of the same name.
+ */
+function available() {
+    const server = extensionCommands();
+    const items = extensionLauncherItems();
+    const placed = new Set(COMMANDS.map((command) => command.item).filter(Boolean));
+    const own = COMMANDS.flatMap((command) => {
+        if (command.item === undefined) {
+            return (command.available?.() ?? true) ? [command] : [];
+        }
+
+        const slash = items.find((item) => item.id === command.item)?.slash;
+
+        return slash ? [slash] : [];
+    });
+    const taken = new Set(
+        [...COMMANDS, ...own, ...server, ...templates()].map((command) => command.name),
+    );
+
+    return [
+        ...own,
+        ...server,
+        ...launcherCommands(
+            items.filter(({ id }) => !placed.has(id)),
+            taken,
+        ),
+    ];
+}
+
+/** What a module of the app's own says of its command `name` (`plugin.json`): words, never a command. */
+const declared = (name) =>
+    store.state.server?.declaredCommands?.find((command) => command.name === name);
+
+/**
+ * A command whose module runs, but whose browser module is not here: it loads, it failed, or safe mode keeps it out. It
+ * must not go to Pi as words, so sending it says why it cannot run.
+ */
+function waitingCommand(name) {
+    const command = declared(name);
+    const entry =
+        command?.on && store.state.server.ui?.find(({ module }) => module === command.module);
+
+    if (!entry || browserModuleState(entry.module, entry.url)?.status === "ready") {
+        return undefined;
+    }
+
+    return {
+        name,
+        description: `${command.title} is not loaded in this tab`,
+        run() {
+            throw new Error(
+                safeMode()
+                    ? `${command.title} is not loaded in safe mode, so /${name} did not run.`
+                    : `${command.title} is not loaded in this tab yet, so /${name} did not run.`,
+            );
+        },
+    };
+}
+
+/**
+ * A command with no words after it. One that is an action of the session's own menu (`own`) then does and says what that
+ * is now. Its `run` takes the press that sent it, and gives false when it did nothing.
+ */
+function alone(command) {
+    const now = command.own?.();
+
+    return !now
+        ? command
+        : {
+              ...command,
+              ...(now.changed && {
+                  description: [now.label, now.hint].filter(Boolean).join(" · "),
+              }),
+              run: (_arg, _requestId, event) => now.run(event),
+          };
+}
 
 /** The command a message runs, or null for a message to Pi (such as one starting with a path like /etc/hosts). */
 export function parseCommand(text) {
@@ -564,17 +510,30 @@ export function parseCommand(text) {
         return null;
     }
 
-    const command = available().find((each) => each.name === match[1].toLowerCase());
+    const name = match[1].toLowerCase();
+    const command = available().find((each) => each.name === name) ?? waitingCommand(name);
 
-    return command ? { command, arg: (match[2] ?? "").trim() } : null;
+    const arg = (match[2] ?? "").trim();
+
+    return command ? { command: arg === "" ? alone(command) : command, arg } : null;
 }
 
-/** The feature that the command `name` needs, when that feature is off: its name for people. */
+/** The feature that the command `name` needs, when that feature is off: its name for people. A live command wins. */
 export function offFeature(name) {
-    const [extension, title] =
-        COMMANDS.find((command) => command.name === name.toLowerCase())?.feature ?? [];
+    const key = name.toLowerCase();
+    const command = COMMANDS.find((each) => each.name === key);
 
-    return extension !== undefined && !featureOn(extension) ? title : undefined;
+    if (command?.feature !== undefined) {
+        const [extension, title] = command.feature;
+
+        return featureOn(extension) ? undefined : title;
+    }
+
+    const said = declared(key);
+
+    return said === undefined || said.on || featureOn(said.module) || parseCommand(`/${key}`)
+        ? undefined
+        : said.title;
 }
 
 export function templatesKnown() {
@@ -623,5 +582,5 @@ export function suggestCommands(text) {
                   (each) => !each.name.startsWith(prefix) && each.name.includes(prefix),
               );
 
-    return [...starts, ...contains];
+    return [...starts, ...contains].map(alone);
 }

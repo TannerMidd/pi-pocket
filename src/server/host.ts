@@ -1,7 +1,13 @@
 import type { Context } from "@earendil-works/chord/context";
 import { awaitWithContext } from "@earendil-works/chord/context";
 import type { ProviderConfig, Skill } from "@earendil-works/pi-coding-agent";
-import type { Api, ClassifierAnswer, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type {
+    Api,
+    ClassifierAnswer,
+    Model,
+    ModelThinkingLevel,
+    Provider,
+} from "@earendil-works/pi-ai";
 import type {
     CompactionResult,
     ConversationId,
@@ -11,36 +17,37 @@ import type {
     TaskId,
     Tx,
 } from "@earendil-works/pi-durable";
-import type { Browsers } from "./browser.ts";
+import type {
+    Background,
+    BrowserCallPage,
+    CustomizationChange,
+    FolderPlaces,
+    Gallery,
+    GoalChecks,
+    Guard,
+    Lessons,
+    SessionCleanup,
+    ToolCallRef,
+    TranscriptRecall,
+    Updates,
+} from "pi-pocket";
 import type { ClassifyRequest } from "./classify.ts";
-import type { Gallery } from "./gallery.ts";
 import type { Role, User } from "./config.ts";
-import type { Goals } from "./goals.ts";
-import type { LancetGuard } from "./lancet.ts";
-import type { FolderWaits } from "./folder-waits.ts";
-import type { Memory } from "./memory.ts";
-import type { TranscriptRecall } from "./transcript-recall.ts";
-import type { Pip } from "./pip.ts";
-import type { PipCompaction } from "./pip-compact.ts";
-import type { Schedules } from "./schedules.ts";
-import type { SessionCleanup } from "./session-cleanup.ts";
-import type { BackgroundTasks } from "./background.ts";
-import type { JobSupervision } from "./job-supervision.ts";
-import type { Updates } from "./updates.ts";
-import type { RepoWatches } from "./repo-watches.ts";
-import type { Watches } from "./watches.ts";
+import type { ApprovalCall, ApprovalChoice, ToolApprovals } from "./api/approvals.ts";
 import type { FetchPublic } from "./public-fetch.ts";
 import type { BrowserControl } from "./browser/page.ts";
 import type { CommandEnvProvider, HiddenValue } from "./hidden.ts";
 import type { TurnAnnotator } from "./turn-notes.ts";
-import type { LinkedSessions } from "./linked-sessions.ts";
+import type { AgentRuns, LinkedSupervision } from "./api/agents.ts";
+export type { LinkedActivity, LinkedHistoryItem, LinkedHistoryResult } from "./api/agents.ts";
 import type { AppEventName, AppEvents } from "./app-events.ts";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { SettingField, SettingValue } from "./extension-settings.ts";
 import type { ApprovalTransition, PendingApprovalsApi } from "./pending-approvals.ts";
+import type { CardsApi } from "./api/cards.ts";
 import type { SurfaceComponentSpec } from "./surfaces/components.ts";
-import type { SurfacesRelayApi } from "./surfaces/relay.ts";
-import type { Things } from "./things.ts";
+import type { RelayApi } from "./api/relay.ts";
+import type { Widgets } from "./api/widgets.ts";
 
 export type { SettingField, SettingValue } from "./extension-settings.ts";
 
@@ -48,6 +55,46 @@ export type { AppEventName, AppEvents } from "./app-events.ts";
 
 export type { BrowserControl } from "./browser/page.ts";
 export type { CommandEnvProvider, CommandRun, HiddenValue } from "./hidden.ts";
+
+/** A provider's sign-in in another program on this computer: Pi Pocket offers none of its own for it. */
+export interface OutsideSignIn {
+    /** Ask that program again. True when the provider's models must be loaded again, as the sign-in changed. */
+    check(): Promise<boolean>;
+    /** The line of the provider's row in Providers, when the usual one would leave something out. */
+    about?(): string | undefined;
+    /** What to do instead, for a person who signs in here. */
+    readonly help: string;
+}
+
+/** What a native provider tells about itself. */
+export interface NativeProviderOptions {
+    readonly signIn?: OutsideSignIn;
+    /**
+     * End what the provider holds, such as its processes. `removed`: no request comes after those on their way. `stop`:
+     * the server ends, and work that goes on is stored, so end all of it now, in 5 seconds at most.
+     */
+    close?(reason: "removed" | "stop"): void | Promise<void>;
+}
+
+/** Where a request to a provider comes from. */
+export interface RequestPlace {
+    readonly conversationId: ConversationId;
+    /** Its session: itself, or the one that its subagent works for. */
+    readonly session: ConversationId;
+    /** The folder it works in, only when that is on this computer. */
+    readonly folder?: string;
+    /** Whether a run of the conversation goes on now. */
+    running(): boolean;
+}
+
+/** An ONNX runtime for a module's local model. */
+export interface OnnxRuntimeInstall {
+    /** The model's folder in `models/` of the data folder: 1 to 40 lowercase letters, digits, and `-`. */
+    readonly name: string;
+    /** What people call the model, for the words of an error. */
+    readonly feature: string;
+    readonly signal: AbortSignal;
+}
 
 /** A session linked to another, as `host.linkedSessions.list` gives it to the session that asks. */
 export interface LinkedSession {
@@ -90,66 +137,11 @@ export interface LinkedSession {
     };
 }
 
-/** One visible human/automated/assistant text entry from a released worker's history (`LinkedSessionsApi.readHistory`). */
-export interface LinkedHistoryItem {
-    entryId: number;
-    role: "human" | "automated" | "assistant";
-    author?: string;
-    at?: number;
-    text: string;
-    from: number;
-    end: number;
-    total: number;
-    clipped?: true;
-    edited?: true;
-    storageClipped?: true;
-}
-
-/** Bounded newest-first page from a released direct worker's accepted history (`LinkedSessionsApi.readHistory`). */
-export interface LinkedHistoryResult {
-    status: "ok" | "incomplete" | "limit_exceeded" | "unavailable";
-    branch: string;
-    ceilingEntryId: number;
-    items: LinkedHistoryItem[];
-    more: boolean;
-    nextBefore?: number;
-    nextFrom?: number;
-    scanTruncated?: true;
-    providerWithheld?: true;
-    retryable?: boolean;
-    reason?: string;
-}
-
-/** A linked session at work, as a stall watch sees it (`LinkedSessionsApi.activity`). */
-export interface LinkedActivity {
-    address: string;
-    /** Changes while it makes any progress: a new message, a call, output, its answer as it streams. */
-    progress: string;
-    /** Its last tool calls and the tail of its output, trimmed, for a stall verdict to read. */
-    recent?: { calls: { tool: string; arguments: string }[]; output?: string };
-    /** When its newest message came. */
-    at?: number;
-    /** What it waits on, in words: "its bash call", "its model". */
-    waiting: string;
-    /** The call it waits on, when one runs. */
-    callId?: string;
-    /** Else its run's task now: a stop of the run (`stopCall` with no `callId`) names it. Since 0.33.0. */
-    run?: number;
-    /** The `timeout` that call gave itself, in ms: it runs until then. */
-    timeoutMs?: number;
-    /** It waits for a person to allow a call, or for a provider's limit: no stall, and its quiet time starts after. */
-    paused?: true;
-}
-
 /**
  * Sessions that a session starts and messages (`linked-sessions.ts`). Each acts as the person Pi works for in `source`,
  * with their checks; a call made again with the same `key` acts once, and returns what the first did.
  */
-export interface LinkedSessionsApi {
-    /** Internal Agent Teams path; an ordinary send cannot assert an approval. */
-    approveSend?: LinkedSessions["approveSend"];
-    ownerApprovals?: Pick<LinkedSessions["ownerApprovals"], "available" | "run"> &
-        Partial<Pick<LinkedSessions["ownerApprovals"], "guardOff">>;
+export interface LinkedSessionsApi extends LinkedSupervision {
     /**
      * Start a session linked to `source`, in `cwd` or its folder, with a copy of its agent settings but not its history,
      * and send it `message` as its first message. `model` is `provider/modelId`; `thinking` any level; one the model lacks becomes its nearest lower one, else its lowest.
@@ -233,72 +225,6 @@ export interface LinkedSessionsApi {
     ): Promise<{ take: boolean }>;
     /** The sessions linked to `source`, at any distance, that the person Pi works for there sees. */
     list(source: ConversationId): Promise<LinkedSession[]>;
-    /**
-     * Note that `source` changed the file at `path` with `edit` or `write`, and get the other team member that changed
-     * the same file in the last hour, once for each file and pair, by `source`'s address for it. Since 0.33.0.
-     */
-    changed?(
-        source: ConversationId,
-        path: string,
-    ): Promise<{ address: string; title?: string; at: number } | undefined>;
-    /**
-     * Store the step `source` says it is at: one line (cut to 80 characters), and `eta`, the minutes left when it knows
-     * them (0 to 1440). The session list carries it as `step` (`at`, and `eta` as a time). No message goes. Since 0.33.0.
-     */
-    step?(source: ConversationId, request: { text: string; eta?: number }): Promise<void>;
-    /**
-     * What `source` is in a team, for its prompt: `worker` when another session started it, `isolated` in a sandbox
-     * (where `team` is refused), else `lead`. @experimental @since 0.33.0
-     */
-    role?(source: ConversationId): "lead" | "worker" | "isolated";
-    /**
-     * Read a bounded slice of a linked peer's finished assistant answer, without waking it.
-     * Passing `report` (`r-<entryId>`) pins the read to that exact answer entry and flags `superseded`
-     * if a newer finished answer exists. Requires the requester and every viewer of `source` to see the target.
-     * `stopReason` is `"length"` when the selected answer hit the output limit, and omitted otherwise.
-     */
-    read?(
-        source: ConversationId,
-        request: { to: string; report?: string; from?: number; limit?: number },
-    ): Promise<{
-        report?: string;
-        stopReason?: "length";
-        text: string;
-        total: number;
-        from: number;
-        end: number;
-        more: boolean;
-        superseded?: boolean;
-    }>;
-    /**
-     * Page bounded visible text history (human, linked/automated input, and assistant text only, newest first)
-     * of a genuinely released, previously lead-accepted direct worktree worker through its durable accepted ceiling,
-     * without waking it. Enforces direct parent, whole-audience visibility, current reset/omit/replace/provider controls,
-     * and both sessions' hidden values, failing closed when controls are unavailable or capped.
-     */
-    readHistory?(
-        source: ConversationId,
-        request: { to: string; before?: number; from?: number; limit?: number },
-    ): Promise<LinkedHistoryResult>;
-    /** The sessions `source` started and takes the answers of, while they are at work: for a stall watch. */
-    activity?(source: ConversationId): Promise<LinkedActivity[]>;
-    /**
-     * Stop one stuck call of a session `source` leads; its run goes on. False when no such call runs. Since 0.33.0, with
-     * no `callId` it stops the run itself while it is still the task `run`, and its lead hears that it made no
-     * progress for `quiet`.
-     */
-    stopCall?(
-        source: ConversationId,
-        request: { to: string; callId?: string; run?: number; quiet?: string },
-    ): Promise<boolean>;
-    /** Call `start` with the lead each time a session it leads starts a run, whoever woke it: for a stall watch. */
-    onLedRun?(
-        start: (
-            lead: ConversationId,
-            api: { commit: <T>(change: (tx: Tx) => Promise<T>, context: Context) => Promise<T> },
-            context: Context,
-        ) => Promise<unknown>,
-    ): () => void;
 }
 
 /**
@@ -423,6 +349,50 @@ export interface ApprovalRequest {
     requestedBy?: string;
     /** Only the owner can see this review and allow or decline it. */
     ownerOnly?: boolean;
+    /** A finite owner-only decision. Core gives each presentation its own id, even after a restart. */
+    choice?: ApprovalChoice & { id: string };
+    /** Only the owner can approve the exact change shown on this card (`customizations.ts`). */
+    customization?: {
+        file: string;
+        title: string;
+        summary: string;
+        /** The tap was received. It can still be cancelled before the change goes live. */
+        pending?: true;
+        /** The exact npm action, package, release and requirements displayed to the owner. */
+        npm?: { action: "install" | "update" | "remove"; digest: string };
+        disable?: { digest: string };
+        /** A machine build (`dep-builder.ts`): its lockfile card, the card of its built files, or one combined card. */
+        build?: { phase: "lockfile" | "artifacts" | "combined"; digest: string };
+        /** A staged Undo that puts an owned store back to its snapshot: the summary says so. */
+        storeUndo?: { digest: string };
+        /** It changes a built-in module in place (`module-edits.ts`): the files that change. */
+        edit?: { files: string[] };
+        /** One approval for these drop-ins and exactly these helper operations. */
+        group?: {
+            schema: "group-2";
+            helpers: { file: string; operation: "create" | "edit" | "remove-created" }[];
+            /** Of the exact change (`consentTo`). The tap says it again: a page that cannot show it cannot allow it. */
+            digest: string;
+            /** It puts the version before the last change back. */
+            undo?: true;
+            /** Each drop-in that gets the new code, and those of its own files that change. */
+            members: { file: string; files: string[] }[];
+        };
+        /**
+         * 1 change of a whole app (design §2.4): the tap says `{ schema: "app", digest, look, updates }` again, with
+         * the owner's 2 choices: the look, and "Let Pi update this app".
+         */
+        app?: {
+            digest: string;
+            name: string;
+            key: string | null;
+            members: { file: string; joins: boolean; on: boolean; changes: readonly string[] }[];
+            /** A member has a browser part: the card offers "Turn on without this look". */
+            look: boolean;
+            /** The card can offer "Let Pi update this app". */
+            updates: boolean;
+        };
+    };
     /**
      * A question for a person instead of a call to allow (`host.ask`): what the card asks, and its fields. Only the
      * person Pi works for answers it; anyone who can steer can decline it. Its values go to the asker, never here.
@@ -439,6 +409,7 @@ export type ApprovalAnswer = {
     by: string;
     userId?: string;
     values?: Record<string, string>;
+    choice?: { value: string; variant: string };
 };
 
 /** An answer to pick on an ask's card (`AskField.choices`): a button with its label, and a line under it. */
@@ -552,7 +523,9 @@ export class Approvals {
     >();
     readonly #listeners = new Set<(conversationId: ConversationId) => void>();
     readonly #observers = new Set<(change: ApprovalTransition) => void>();
-    readonly #gates = new Set<(request: ApprovalRequest) => string | undefined>();
+    readonly #gates = new Set<
+        (request: ApprovalRequest, parent?: ApprovalCall) => string | undefined
+    >();
     readonly #requesterOf: (conversationId: ConversationId) => string | undefined;
 
     readonly #canSteer: (id: ConversationId, by: string) => boolean;
@@ -565,7 +538,11 @@ export class Approvals {
         this.#canSteer = canSteer;
     }
 
-    request(asked: ApprovalRequest, context: Context): Promise<ApprovalAnswer> {
+    request(
+        asked: ApprovalRequest,
+        context: Context,
+        parent?: ApprovalCall,
+    ): Promise<ApprovalAnswer> {
         // Who asked is fixed now: someone writing to Pi while the call waits does not become its requester.
         const { requestedBy: _ignored, ...rest } = asked;
         const requestedBy = this.#requesterOf(asked.conversationId);
@@ -573,7 +550,7 @@ export class Approvals {
             requestedBy === undefined ? rest : { ...rest, requestedBy };
 
         for (const gate of this.#gates) {
-            const refused = gate(request);
+            const refused = gate(request, parent);
 
             if (refused !== undefined) {
                 return Promise.reject(new Error(refused));
@@ -627,6 +604,14 @@ export class Approvals {
         return true;
     }
 
+    /** Hide the positive action on a staged card while its one tap waits for the browser. */
+    preparing(request: ApprovalRequest): void {
+        if (request.customization && this.#pending.get(request.id)?.request === request) {
+            request.customization = { ...request.customization, pending: true };
+            this.#emit(request.conversationId);
+        }
+    }
+
     forConversation(conversationId: ConversationId): ApprovalRequest[] {
         return [...this.#pending.values()]
             .map((pending) => pending.request)
@@ -647,10 +632,49 @@ export class Approvals {
      * Internal: `gate` sees each request before its card is made. A text refuses the request with that error, and no
      * card shows; undefined lets it ask. Gates run at once, so a gate can count requests made in parallel.
      */
-    gate(check: (request: ApprovalRequest) => string | undefined): () => void {
+    gate(
+        check: (request: ApprovalRequest, parent?: ApprovalCall) => string | undefined,
+    ): () => void {
         this.#gates.add(check);
 
         return () => this.#gates.delete(check);
+    }
+
+    /** A limit on nested calls only. No extension receives the raw gate or another call's card. */
+    limit(
+        { conversationId, taskId, callId }: ApprovalCall,
+        max: number,
+        reason: string,
+    ): () => void {
+        if (
+            !Number.isSafeInteger(conversationId) ||
+            !Number.isSafeInteger(taskId) ||
+            typeof callId !== "string" ||
+            !callId ||
+            !Number.isSafeInteger(max) ||
+            max < 0 ||
+            typeof reason !== "string"
+        ) {
+            throw new Error(
+                "host.approvals.limit: give the call, a nonnegative integer and an explanation",
+            );
+        }
+
+        let count = 0;
+
+        return this.gate((request, parent) => {
+            if (
+                request.conversationId === conversationId &&
+                (request.taskId === taskId ||
+                    (parent?.taskId === taskId && parent.callId === callId)) &&
+                request.callId?.startsWith(`${callId}/`) &&
+                ++count > max
+            ) {
+                return reason;
+            }
+
+            return undefined;
+        });
     }
 
     /** Internal: the public facade filters and redacts these transitions before delivery. */
@@ -725,8 +749,9 @@ export interface WorkspaceProvider {
 
 /** What the app gives its extensions. Extensions are reloaded on edit; the host is not. */
 export interface PocketHost {
-    readonly guard: LancetGuard;
-    readonly approvals: Approvals;
+    /** Lancet Guard's verdicts (`app/guard-api.ts`): nothing of the guard itself. */
+    readonly guard: Guard;
+    readonly approvals: ToolApprovals;
     /** Read-only approval snapshots and events, with source audience checks. @experimental @since 0.30.0 */
     readonly pendingApprovals: PendingApprovalsApi;
     readonly agentDir: string;
@@ -734,7 +759,7 @@ export interface PocketHost {
     /** The running server's Pi Pocket package version, not the extension API level. */
     readonly pocketVersion: string;
     /** Fresh on-demand runtime facts line (boot time, build vs HEAD restart state, host load, heavy jobs). */
-    runtimeFacts?(): string | undefined;
+    runtimeFacts(): string;
     /** Local metadata for an exact provider/modelId; no sign-in check or network request. */
     modelInfo(spec: string):
         | {
@@ -749,7 +774,7 @@ export interface PocketHost {
     skillPaths(): string[];
     /**
      * Pi's skills for a session working in `cwd`, from the places Pi looks (`skills.ts`). It reads the folder in the
-     * server, which waits with it: core uses `projectPrompt`.
+     * server, which waits with it: use `projectPrompt` for a session's prompt.
      */
     skills(cwd: string): Skill[];
     /**
@@ -764,8 +789,12 @@ export interface PocketHost {
         files: { path: string; content: string }[] | { error: string };
         skills: Skill[] | { error: string };
     }>;
-    /** Run a read of a session's folder that waits in the same way (`folder-waits.ts`). */
-    folderRead: FolderWaits["run"];
+    /**
+     * Changes when a project's trust does, also from Pi's own CLI: what `projectPrompt` gave before is out of date.
+     *
+     * @experimental @since 1.0.0
+     */
+    trustRevision(): Promise<number>;
     /**
      * `provider/modelId` (or a bare model id) to a signed-in model whose sign-in has not expired, or an error that says
      * it is not available. The error names no other models: models are a person's to choose.
@@ -805,6 +834,35 @@ export interface PocketHost {
      * that is not the last one changes nothing.
      */
     registerModelProvider(provider: string, config: ProviderConfig): () => void;
+    /**
+     * Register a provider that answers model requests itself (pi-ai's `Provider`, as `createProvider` makes one), such
+     * as one that asks another program on this computer (`app/model-providers-api.ts`). Registrations of a name replace
+     * each other as those of `registerModelProvider` do, and the return value removes this one.
+     *
+     * @experimental @since 1.0.0
+     */
+    registerNativeProvider(provider: Provider, options?: NativeProviderOptions): () => void;
+    /**
+     * Where a request to a provider comes from, by the `sessionId` in the options of its stream: the conversation whose
+     * run or compaction sends it now. Undefined for any other request, such as one for a title.
+     *
+     * @experimental @since 1.0.0
+     */
+    requestPlace(sessionId: string): Promise<RequestPlace | undefined>;
+    /**
+     * An environment for a program that a module starts, made from `env` (most often `process.env`): without what is
+     * there for Pi Pocket's own server alone, as the commands of agents have it (`agent-env.ts`).
+     *
+     * @experimental @since 1.0.0
+     */
+    agentEnv(env: Record<string, string | undefined>): Record<string, string | undefined>;
+    /**
+     * Install the ONNX runtime that Pi Pocket pins, for a module's local model, in `models/<name>/runtime` of the data
+     * folder (`app/local-models-api.ts`). `request` is the owner's request to a route of the module, checked again.
+     *
+     * @experimental @since 1.0.0
+     */
+    installOnnxRuntime(request: WebRequest, install: OnnxRuntimeInstall): Promise<string>;
     /** @experimental @since 0.28.0 */
     registerWorkspaceProvider(scheme: string, provider: WorkspaceProvider): () => void;
     /**
@@ -828,12 +886,40 @@ export interface PocketHost {
      * @experimental In 0.27: it can change in a minor release (docs/extensions/policies/api-stability.md).
      */
     roleOf(personId: string): Role | undefined;
-    /** Internal: check the current steering access of the person recorded on deferred work. */
+    /**
+     * Whether only the owner can see this conversation now. This checks the audience, not the requester.
+     * @since 1.0.0
+     * @experimental
+     */
+    ownerOnlySession(conversationId: ConversationId): boolean;
+    /**
+     * Whether a person may steer Pi in a session now, such as the one recorded on deferred work. It gives no access.
+     *
+     * @experimental In 1.0.0: it can change in a minor release (docs/extensions/policies/api-stability.md).
+     */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
-    /** Internal: recheck the Design renderer creator's app-wide access and turn after the opening request ends. */
-    canDriveDesign(conversationId: ConversationId, personId: string): Promise<boolean>;
-    /** Internal: a session that can keep a plan draft, never a worker or subagent. */
-    canDraftPlan?(conversationId: ConversationId): boolean;
+    /**
+     * In a commit: whether a person may drive a session now (they may steer, and have the wheel while turns are on).
+     *
+     * @experimental @since 1.0.0
+     */
+    canDrive(
+        tx: Tx,
+        conversationId: ConversationId,
+        personId: string | undefined,
+    ): Promise<boolean>;
+    /**
+     * Whether a session can keep a plan draft: never a worker, a subagent, PiP, or one in Freehand.
+     *
+     * @experimental @since 1.0.0
+     */
+    canDraftPlan(conversationId: ConversationId): boolean;
+    /**
+     * Whether Pi Pocket keeps this tool name for itself (`BUILT_IN_TOOLS`), with its module on or off.
+     *
+     * @experimental @since 1.0.0
+     */
+    isBuiltInTool(name: string): boolean;
     /**
      * Listen to what happens in the app: sessions made, renamed, and archived, messages people send to Pi, and
      * runs that start and end. Returns how to stop; pass that to `web.onDispose`. PiP's conversations send none.
@@ -886,34 +972,15 @@ export interface PocketHost {
         message: string,
         conversationId?: ConversationId,
     ): void;
-    /**
-     * Stop one running tool call of a conversation, by its call id: its result says it was aborted, with what it
-     * printed, and the run goes on. False when no such call runs.
-     */
-    stopToolCall(conversationId: ConversationId, callId: string): Promise<boolean>;
-    /** Whether a run of the conversation waits for a provider's limit to clear (`limit-gate.ts`): no stall. */
-    waitsForLimit(conversationId: ConversationId): boolean;
-    /** Tell the owner that work in a session passed a hard limit: a notice in their tabs, and a push notification. */
-    alertOwner(conversationId: ConversationId, title: string, body: string): void;
-    /** Internal: optional final-answer verdict shared by parent reports and notifications. */
-    classifyRunOutcome?(
-        conversationId: ConversationId,
-        answerId: number,
-        answer: string,
-    ): Promise<string | undefined>;
-    /** Internal: redact hidden owner values from text before sending to a classifier. */
-    redactHidden?(text: string, conversationId: ConversationId): string;
+    /** Checked delegation, recovery and stall-watch operations. @experimental @since 1.0.0 */
+    readonly agentRuns: AgentRuns;
+    /** Redact hidden values from text before sending it to a classifier. */
+    redactHidden(text: string, conversationId: ConversationId): string;
     /**
      * Why work Pi would start in a conversation with nobody asking (a subagent's report, say) may not start now: the
      * spend limit its session or whoever pays there reached. Undefined when it may.
      */
     heldBack(conversationId: ConversationId): string | undefined;
-    /**
-     * Internal: in a commit that admits a message to a conversation without a person's send (a watch's warning), before
-     * it writes: throws `StopUnderway` while a Stop still ends the conversation's run, so the message goes in after it
-     * (`RunQueue.gate`; wrap the commit in `afterStops`). Undefined on a server from before it.
-     */
-    stopGate?(tx: Tx, conversationId: ConversationId): Promise<void>;
     /** Call `listener` whenever the owner changes a spend limit; returns how to stop. */
     onLimitsChanged(listener: () => void): () => void;
     /**
@@ -947,101 +1014,103 @@ export interface PocketHost {
     readonly compaction: CompactionApi;
     /** The conversation's current working folder or workspace URI. @experimental @since 0.28.0 */
     cwdOf(conversationId: ConversationId): string;
-    /** Messages to Pi for later: the schedule tool sets up Pi's own. */
-    readonly schedules: Pick<Schedules, "add" | "cancel" | "limits" | "list" | "relevant" | "task">;
-    /** Saved Widget Things: the built-in widget tool runs its actions through `things.ts`. */
-    readonly things: Pick<Things, "tool">;
-    /** Archived sessions cleaned up and removed from the app. */
-    readonly sessionCleanup: Pick<
-        SessionCleanup,
-        | "plan"
-        | "cleanUp"
-        | "remove"
-        | "removeWithStats"
-        | "storageStatus"
-        | "jobStatus"
-        | "startRemove"
-        | "schedulePurge"
-        | "cancelPurge"
-        | "worktreeInventory"
-        | "autoWorktreeCleanupStatus"
-        | "setAutoWorktreeCleanup"
-        | "previewAutoWorktreeCleanup"
-        | "deleteKeptBranch"
-    >;
-    /** A bounded status view for this session and its visible immediate workers. */
-    jobSupervision(source: ConversationId, after?: string): Promise<JobSupervision>;
-    /** Commands Pi runs in the background: the background tool starts, reads, and stops them. */
-    readonly background: Pick<
-        BackgroundTasks,
-        | "running"
-        | "start"
-        | "read"
-        | "head"
-        | "lines"
-        | "output"
-        | "stop"
-        | "stopJob"
-        | "controlJob"
-        | "list"
-        | "limits"
-        | "task"
-        | "describe"
-        | "summarizeEnd"
-        | "takesTurns"
-        | "heavyTurns"
-    >;
-    /** Sessions' goals: the goals extension runs their checks and counts them. */
-    readonly goals: Pick<Goals, "get" | "run" | "record" | "mayContinue">;
-    /** The built-in browser: a page per conversation, which the people in it watch and use too. */
-    readonly browsers: Pick<Browsers, "open">;
-    /** PiP, the owner's assistant: what its tools do, each as PiP's person (`pip.ts`). */
-    readonly pip: Pick<
-        Pip,
-        | "ownerOf"
-        | "ownerName"
-        | "task"
-        | "sessions"
-        | "read"
-        | "start"
-        | "startedOn"
-        | "send"
-        | "stop"
-        | "archive"
-        | "approvals"
-        | "deny"
-        | "status"
-        | "schedules"
-        | "schedule"
-        | "countSchedule"
-        | "cancelSchedule"
-        | "follow"
-        | "watchPr"
-        | "prWatch"
-        | "addRepoWatch"
-        | "repoWatches"
-        | "removeRepoWatch"
-    >;
-    /** PiP's compactions: its extension's hook has PiP write its own summaries. */
-    readonly pipCompaction: Pick<PipCompaction, "summarize">;
-    /** Sessions' watches of their pull requests: Pi's watch_pr tool starts and stops them. */
-    readonly watches: Pick<Watches, "task" | "start" | "stop" | "get">;
-    /** Repository watches: the triggers extension runs their task; PiP's repo_watch tool sets them up. */
-    readonly repoWatches: Pick<RepoWatches, "task">;
-    /** Lessons Pi keeps across sessions (`memory.ts`): the memory tool saves them, and its section lists them. */
-    readonly memory: Pick<Memory, "project" | "applying" | "inForce" | "add" | "change">;
-    /** Current-session pre-compaction recall (`transcript-recall.ts`), for the transcript-recall module. */
-    readonly transcriptRecall?: Pick<
-        TranscriptRecall,
-        "enabled" | "compactionCitationsEnabled" | "crossProviderEnabled" | "search" | "read"
-    >;
+    /** Checked tool calls, sections and provider-local recovery. @experimental */
+    readonly schedules: import("pi-pocket/api/messages").ScheduleActions;
+    readonly watches: import("pi-pocket/api/messages").WatchActions;
+    readonly pip: import("pi-pocket/api/messages").PipActions;
+    /** Widget operations act only for the requester of the current tool call. */
+    readonly widgets: Widgets;
+    readonly artifacts: import("./api/artifacts.ts").Artifacts;
+    readonly design: import("./api/design.ts").Design;
+    /** Archived sessions cleaned up and removed from the app, for the owner's live request (`app/session-cleanup-api.ts`). */
+    readonly sessionCleanup: SessionCleanup;
+    /** Commands Pi runs in the background, checked and as copies (`app/background-api.ts`). @experimental @since 1.0.0 */
+    readonly background: Background;
+    /** Sessions' goals: the module that provides `goals` runs their checks and counts them (`app/goals-api.ts`). */
+    readonly goals: GoalChecks;
     /**
-     * Surfaces in a chat (`surfaces/relay.ts`), for the relay: the numbered text of a card and where it went, and a
-     * message from a chat read as an action on it. Internal: the relay's module is the one caller. `fromRelay` trusts the
-     * `ownerIds` its caller gives it, as `inbox.deliver` trusts a `trusted` sender: every module runs in the server with
-     * the owner's own rights, and the owner turns drop-ins on, so a module that lies here could do more by other ways.
+     * A session's browser page for a tool call that runs now, with what Pi's own browser tool does (`app/browser-api.ts`).
+     *
+     * @experimental @since 1.0.0
      */
-    readonly surfaces?: SurfacesRelayApi;
+    browserForCall(
+        call: ToolCallRef,
+        options: { restore?: boolean },
+        context: Context,
+    ): Promise<BrowserCallPage>;
+    /** Lessons Pi keeps across sessions: a tool proposes them, and a section lists them (`app/memory-api.ts`). */
+    readonly memory: Lessons;
+    /** Show a change to the app that the owner asked Pi for, with all the checks of `customizations.ts`. */
+    applyCustomization(
+        change: CustomizationChange,
+        call: ToolCallRef,
+        context: Context,
+    ): Promise<string>;
+    /** Look, and change nothing, whether a drop-in runs as it is on disk, in the tab that asked too. */
+    checkExtension(file: string, call: ToolCallRef, context: Context): Promise<string>;
+    /** Change several files of a drop-in as one, or turn a new one on with them: `customizations.ts` says how. */
+    stageExtension(
+        file: string,
+        action: "begin" | "apply" | "undo",
+        call: ToolCallRef,
+        context: Context,
+        summary?: string,
+        id?: string,
+        transformation?: string,
+    ): Promise<string>;
+    /** Review one npm extension with the owner before installing, updating or removing it. */
+    npmExtension?(
+        spec: string,
+        action: "install" | "update" | "remove",
+        call: ToolCallRef,
+        context: Context,
+        transformation?: string,
+    ): Promise<string>;
+    /** Depth, `depBuilder` on only: build one extension on this machine, with the owner's cards (`dep-builder.ts`). */
+    buildExtension?(
+        spec: string,
+        action: "install" | "update" | undefined,
+        call: ToolCallRef,
+        context: Context,
+    ): Promise<string>;
+    /**
+     * List installed drop-ins or ask the owner to turn off an exact set. Only actual activations join a transformation.
+     * @since 1.0.0
+     * @experimental
+     */
+    manageExtensions?(
+        action: "list" | "disable",
+        target: { members?: readonly string[]; transformation?: string },
+        call: ToolCallRef,
+        context: Context,
+    ): Promise<string>;
+    /** Change enabled drop-ins together. None on a server that cannot keep such a change whole. */
+    stageGroup?(
+        target:
+            string | { schema: "group-2"; members: readonly string[]; helpers: readonly string[] },
+        action: "begin" | "apply" | "undo",
+        call: ToolCallRef,
+        context: Context,
+        summary?: string,
+    ): Promise<string>;
+    /**
+     * Change a whole app with 1 card (design §2.4, §2.7, §2.9: `kind: "change"`). `app` names it; `file` stands for its
+     * app, which the host finds (a module in no app is an app of 1). None on a server that cannot keep a change whole.
+     */
+    changeApp?(
+        input: {
+            action: "begin" | "apply" | "undo" | "off";
+            app?: string;
+            file?: string;
+            summary?: string;
+        },
+        call: ToolCallRef,
+        context: Context,
+    ): Promise<string>;
+    /** Earlier turns of a tool call's own session (`app/transcript-recall-api.ts`). */
+    readonly transcriptRecall: TranscriptRecall;
+    readonly cards: CardsApi;
+    readonly relay: RelayApi;
     /**
      * Text from elsewhere made safe for Pi to read (`fence.ts`): `quoted` gives one line, cut to `max`, without
      * invisible characters or any tag, in quotes it cannot close; `defang` keeps the lines, but no closing tag survives,
@@ -1050,31 +1119,18 @@ export interface PocketHost {
     readonly text: { quoted(text: string, max?: number): string; defang(text: string): string };
     /** The thinking levels, lowest first, as a model and a session name them. */
     readonly thinkingLevels: readonly ModelThinkingLevel[];
-    /** The extension gallery (`gallery.ts`): its extension's routes are the owner's way to it. */
-    readonly gallery: Pick<
-        Gallery,
-        | "settings"
-        | "setIndex"
-        | "listing"
-        | "installed"
-        | "check"
-        | "source"
-        | "install"
-        | "updatePreview"
-        | "update"
-        | "uninstall"
-        | "review"
-        | "share"
-        | "shareTheme"
-        | "reach"
-    >;
-    /** Updates of Pi Pocket itself (`updates.ts`): its extension's routes are the owner's way to them. */
-    readonly updates: Pick<
-        Updates,
-        "status" | "check" | "apply" | "subscribe" | "setBeta" | "beta"
-    >;
+    /** The extension gallery, for the owner's live request (`app/gallery-api.ts`). */
+    readonly gallery: Gallery;
+    /** Updates of Pi Pocket itself, for the owner's live request or their own setting (`app/updates-api.ts`). */
+    readonly updates: Updates;
     /** The names of the tools that the modules that are on install now, built-in and drop-in. */
     toolNames(): string[];
+    /** Places inside a session's folder (`folder-places.ts`), looked at in a helper. @experimental @since 1.0.0 */
+    readonly folderPlaces: FolderPlaces;
+    /** Depth, `depBuilder` on only (`dep-native.ts`): a module's checked native addon; `web` names the module. */
+    loadNativeAddon?: import("../../types/pocket.d.ts").Host["loadNativeAddon"];
+    /** Depth, `universalKnots` on only (`knot-mesh.ts`). */
+    readonly knots?: import("../../types/pocket.d.ts").Host["knots"];
 }
 
 /**
@@ -1088,7 +1144,11 @@ export type WebMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 /** A request to a module's route, as its handler gets it. */
 export interface WebRequest {
     /** @experimental @since 0.28.0 */
-    createSession(request: { cwd: string; title?: string }): Promise<{ id: number }>;
+    createSession(request: {
+        cwd: string;
+        title?: string;
+        place?: string;
+    }): Promise<{ id: number }>;
     /** Archive or unarchive a session from an owner-only route. @experimental @since 0.31.0 */
     archiveSession?(id: number, archived?: boolean): Promise<void>;
     /** The owner's default folder and favorite folders, for owner-only pickers. @experimental @since 0.31.0 */
@@ -1256,6 +1316,11 @@ export interface ExtensionWeb {
         handle: WebHandler,
         options?: { access?: WebAccess },
     ): void;
+    /** This drop-in's managed collections. Only live, authorized requests or tool calls. */
+    records: import("../../types/pocket.d.ts").Web["records"];
+    saveRecords: import("../../types/pocket.d.ts").Web["saveRecords"];
+    readonly sharing: import("../../types/pocket.d.ts").Web["sharing"];
+    adoptRecords: import("../../types/pocket.d.ts").Web["adoptRecords"];
     /** Bind a named path parameter to a conversation before calling the handler. */
     conversationRoute(
         method: WebMethod,
@@ -1267,7 +1332,10 @@ export interface ExtensionWeb {
      * The browser module that adds to the app: a `.js` file beside this module, or a folder with an `index.js` and the
      * files it imports. Browsers of the people `access` lets in load it.
      */
-    client(entry: string, options?: { access?: WebAccess }): void;
+    client(
+        entry: string,
+        options?: { access?: WebAccess; transcript?: true; editor?: true; screens?: true },
+    ): void;
     /**
      * Send the browser module an event (`pocket.on(event, …)` there): to everyone it loads for, or to one person. Never
      * throws: an event it cannot send (not JSON, too large) goes to the server's log instead.
@@ -1279,7 +1347,7 @@ export interface ExtensionWeb {
      * Run `dispose` when this version of the module goes: replaced by an edit, turned off, or the server stopping. It
      * may return a promise: a stopping server waits for it, up to 3 s.
      */
-    onDispose(dispose: () => unknown): void;
+    onDispose(dispose: (reason: "reload" | "off" | "stop") => unknown): void;
     /**
      * A command people run from the message box as `/name`, while the module loads. It goes with this version of the
      * module, as routes do. `scope: "conversation"` is for whoever may drive the session; `"global"` is the owner's.
@@ -1304,17 +1372,36 @@ export interface ExtensionWeb {
     /** Make, list, and end the module's public links. Usable while the module runs, not only while it loads. */
     readonly links: PublicLinks;
     /** Offer other modules an object of the module's own (`web.use(module)` there). One for each module, while it loads. */
-    provide(service: object): void;
+    provide(service: object, options?: { capability: string }): void;
     /** The service a module that is on offers now, or undefined. Ask again each time: a reload replaces it. */
     use(module: string): unknown;
+    use<T>(module: string): T | undefined;
     /** Hear when a module's service comes, changes, or goes. Returns how to stop; it stops when this version goes. */
     onService(module: string, listener: () => void): () => void;
-    /** Declare the module's settings, while it loads: core keeps the owner's values and shows them in Extensions. */
-    settings(fields: readonly SettingField[]): void;
+    /**
+     * Declare the module's settings, while it loads: core keeps the owner's values and shows them in Extensions. Whoever
+     * the browser module is for may read them, without secrets; `access` keeps them to fewer, and never opens them to more.
+     */
+    settings(fields: readonly SettingField[], options?: { access?: WebAccess }): void;
+    /** Declare non-secret browser preferences, kept separately for each person with access to the client. */
+    preferences(fields: readonly (SettingField & { secret?: false })[]): void;
     /** A setting's value now: the owner's, or its default. */
     setting(name: string): SettingValue | undefined;
     /** Hear when the owner changes the module's settings. Returns how to stop; it stops when this version goes. */
     onSettings(listener: () => void): () => void;
+    /** Depth, `ownedStores` on only (`owned-store-web.ts`). Absent while the flag is off. */
+    store?: import("../../types/pocket.d.ts").Web["store"];
+    /** Depth, `agentFacets` on only (`agent-facet-web.ts`). Absent while the flag is off. */
+    agentFacet?: import("../../types/pocket.d.ts").Web["agentFacet"];
+    agentRpc?: import("../../types/pocket.d.ts").Web["agentRpc"];
+    /** Depth, `universalKnots` on only (`knot-web.ts`). Absent while the flag is off. */
+    defineKnotType?: import("../../types/pocket.d.ts").Web["defineKnotType"];
+    defineKnotInterface?: import("../../types/pocket.d.ts").Web["defineKnotInterface"];
+    knots?: import("../../types/pocket.d.ts").Web["knots"];
+    /** Beta 5: 1 data API (`data-web.ts`). A stub that refuses with `feature_unavailable` until Track A1 lands it. */
+    readonly data: import("../../types/pocket.d.ts").Web["data"];
+    /** Beta 5: `host.loadNativeAddon(web, name)` for this module; `feature_unavailable` with no machine builds. */
+    native: import("../../types/pocket.d.ts").Web["native"];
 }
 
 /** The shape of every module in `src/server/extensions/`: a default export building one or more extensions. */

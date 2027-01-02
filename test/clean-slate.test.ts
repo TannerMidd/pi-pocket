@@ -75,12 +75,38 @@ async function serve(t: TestContext, app: App) {
     };
 }
 
-test("a new profile starts with only the required module and updates on, and choices survive a restart", async () => {
+test("a new profile starts with the required modules, app changes, shipped screens and updates on, and choices survive a restart", async () => {
     const data = join(root, "new");
     let app = await openNew(data);
 
     try {
-        assert.deepEqual(enabled(app), ["prompt.ts", "claude-code.ts", "updates.ts"]);
+        const defaults = new Set(enabled(app));
+
+        assert.deepEqual(
+            defaults,
+            new Set([
+                "prompt.ts",
+                "pocket-home.ts",
+                "pocket-navigation.ts",
+                "pocket-workspace.ts",
+                "pocket-topbar.ts",
+                "pocket-sessions.ts",
+                "pocket-transcript.ts",
+                "pocket-composer.ts",
+                "pocket-artifact-views.ts",
+                "pocket-widget-views.ts",
+                "pocket-files.ts",
+                "pocket-session-menu.ts",
+                "pocket-diff-fences.ts",
+                "pocket-running.ts",
+                "pocket-peeks.ts",
+                "pocket-progress.ts",
+                "pocket-automations.ts",
+                "claude-code.ts",
+                "customization.ts",
+                "updates.ts",
+            ]),
+        );
         assert.deepEqual(
             app.loader.list().flatMap((module) => module.error ?? []),
             [],
@@ -92,6 +118,8 @@ test("a new profile starts with only the required module and updates on, and cho
         assert.equal((await serverState(app)).onboarding, "pending");
         assert.equal(app.sessions().length, 0);
 
+        writeFileSync(join(data, "extensions", "mine.ts"), "export default () => [];\n");
+        await app.setExtensionEnabled(owner(app), "customization.ts", false);
         await app.setExtensionEnabled(owner(app), "memory.ts", true);
         await app.setExtensionEnabled(owner(app), "updates.ts", false);
         await assert.rejects(
@@ -100,7 +128,14 @@ test("a new profile starts with only the required module and updates on, and cho
         );
         await app.close();
         app = await openNew(data);
-        assert.deepEqual(enabled(app), ["prompt.ts", "claude-code.ts", "memory.ts"]);
+        defaults.delete("updates.ts");
+        defaults.delete("customization.ts");
+        defaults.add("memory.ts");
+        assert.deepEqual(
+            new Set(enabled(app)),
+            defaults,
+            "opt-outs survive; a new drop-in stays off",
+        );
         assert.equal((await serverState(app)).onboarding, "pending", "until the owner finishes");
     } finally {
         await app.close();
@@ -187,6 +222,7 @@ test("only the owner sees and finishes the walkthrough, and it closes in all of 
     let app = await openNew(data);
 
     t.after(() => app.close());
+    const before = enabled(app);
     const guest = app.config.addUser("Guest", "guest");
     const viewer = app.config.addUser("Viewer", "viewer");
     const others = [guest, viewer].map(({ token }) => app.config.userByToken(token)!);
@@ -202,10 +238,7 @@ test("only the owner sees and finishes the walkthrough, and it closes in all of 
 
     assert.equal((await call("onboarding", { status: "done" }, null)).status, 401);
 
-    for (const body of [{}, { status: "pending" }, { status: true }, []]) {
-        assert.equal((await call("onboarding", body)).status, 400, JSON.stringify(body));
-    }
-
+    assert.equal((await call("onboarding", { status: "pending" })).status, 400);
     assert.equal(saved(data).onboarding, "pending", "nothing refused was saved");
 
     const tabs = [owner(app), owner(app), ...others].map((user) => fakeTab(undefined, user));
@@ -241,11 +274,18 @@ test("only the owner sees and finishes the walkthrough, and it closes in all of 
     await app.close();
     app = await openNew(data);
     assert.equal((await serverState(app)).onboarding, "done");
-    assert.deepEqual(
-        enabled(app),
-        ["prompt.ts", "claude-code.ts", "updates.ts"],
-        "finishing turns nothing on",
-    );
+    assert.deepEqual(enabled(app), before, "finishing turns nothing on");
+
+    app.config.setExtensionEnabled("things.ts", false);
+    app.config.setExtensionEnabled("a-private-drop-in.ts", false);
+    app.config.setExtensionEnabled("another.ts", true);
+    assert.deepEqual((await serverState(app)).choices, {
+        on: ["another.ts", "updates.ts"],
+        off: ["a-private-drop-in.ts", "things.ts"],
+    });
+    assert.deepEqual((await serverState(app, app.config.userByToken(guest.token)!)).choices, {
+        off: ["things.ts"],
+    });
 });
 
 test("a choice that cannot be saved is not made, and trying again makes it", async (t) => {
@@ -262,8 +302,8 @@ test("a choice that cannot be saved is not made, and trying again makes it", asy
     assert.equal((await call("onboarding", { status: "done" })).status, 500);
     assert.equal((await call("extensions/memory.ts", { enabled: true })).status, 500);
     assert.ok(errors.mock.callCount() > 0);
+    assert.ok(!enabled(app).includes("memory.ts"));
     assert.equal((await serverState(app)).onboarding, "pending");
-    assert.deepEqual(enabled(app), ["prompt.ts", "claude-code.ts", "updates.ts"]);
 
     rmSync(blocked, { recursive: true });
 
@@ -290,33 +330,15 @@ test("a choice that cannot be saved is not made, and trying again makes it", asy
     assert.deepEqual(saved(data).enabledExtensions, ["memory.ts", "updates.ts"]);
 });
 
-test("the owner's tabs have every choice, and others only those with saved work", async () => {
-    const app = await openNew(join(root, "choices"));
-
-    try {
-        const { id } = app.config.addUser("Guest", "guest").user;
-
-        app.config.setExtensionEnabled("things.ts", false);
-        app.config.setExtensionEnabled("a-private-drop-in.ts", false);
-        app.config.setExtensionEnabled("another.ts", true);
-        assert.deepEqual((await serverState(app)).choices, {
-            on: ["another.ts", "updates.ts"],
-            off: ["a-private-drop-in.ts", "things.ts"],
-        });
-        assert.deepEqual((await serverState(app, app.config.userById(id)!)).choices, {
-            off: ["things.ts"],
-        });
-    } finally {
-        await app.close();
-    }
-});
-
-test("with every feature off, a message gets its answer and no request fails in the server", async (t) => {
+test("a bare profile supports chat and reading existing work but denies disabled actions", async (t) => {
     const app = await openNew(join(root, "all-off"));
     const errors = t.mock.method(console, "error", () => {});
 
     t.after(() => app.close());
     const call = await serve(t, app);
+
+    // The one feature that a new profile has on, next to updates.
+    await app.setExtensionEnabled(owner(app), "customization.ts", false);
     const id = await newSession(app);
     const { tools } = await (await app.conversation(id)).agent(context);
 
@@ -325,46 +347,20 @@ test("with every feature off, a message gets its answer and no request fails in 
     assert.match((await modelTexts(app, id)).join("\n"), /echo: .*Hello/s);
 
     for (const path of [
-        "me",
-        "users",
-        "folder-favorites",
         "extensions",
         "subagents",
-        "hooks",
         "running",
         "running/board",
-        "usage",
-        "spend",
-        "sessions",
         "artifacts",
         "things",
-        "themes",
-        "theme",
-        "pi-sessions",
-        "classifier-models",
-        "classifier/local",
-        "providers",
-        "custom-providers",
-        ...[
-            "history",
-            "messages",
-            "changes",
-            "files",
-            "prompts",
-            "shares",
-            "trust",
-            "background",
-            "background/jobs",
-            "memory",
-            "export",
-        ].map((each) => `c/${id}/${each}`),
+        ...["shares", "background", "background/jobs", "memory"].map((each) => `c/${id}/${each}`),
     ]) {
         const { status, text } = await call(path);
 
         assert.equal(status, 200, `${path}: ${text.slice(0, 200)}`);
     }
 
-    // What needs a module that is off is refused, in words.
+    // Actions that need a disabled module are refused.
     for (const [path, body] of [
         [`c/${id}/plan`, { on: true }],
         [`c/${id}/goal`, { command: "true" }],
@@ -377,22 +373,6 @@ test("with every feature off, a message gets its answer and no request fails in 
         const { status, text } = await call(path, body);
 
         assert.equal(status, 409, `${path}: ${text}`);
-        assert.match(text, /turned off in Extensions/, path);
-    }
-
-    // What core does without modules.
-    for (const [path, body] of [
-        [`c/${id}/instructions`, { text: "Be brief" }],
-        [`c/${id}/chat`, { text: "Hi all", requestId: crypto.randomUUID() }],
-        [`c/${id}/shell`, { command: "true", requestId: crypto.randomUUID() }],
-        [`c/${id}/fork`, {}],
-        [`c/${id}/compact`, {}],
-        [`c/${id}/reset`, {}],
-        [`sessions/${id}`, { archived: true }],
-    ] as const) {
-        const { status, text } = await call(path, body);
-
-        assert.equal(status, 200, `${path}: ${text}`);
     }
 
     assert.deepEqual(

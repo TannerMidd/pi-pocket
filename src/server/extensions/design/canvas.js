@@ -1,20 +1,11 @@
 // The canvas: a design's page in the artifact sandbox frame (the same frame and bridge as the artifact viewer), scaled to
 // fit, with the page's side of Design mode (inspect, edit text, tweaks, pins, slides) spoken through the bridge.
-import { useArtifactBridge } from "/artifact-bridge.js";
 import { nextZoom, percent, scaleOf, stepZoom, zoomOf, zoomWord } from "./devices.js";
 import { checkOptions, pinsOfReport } from "./check.js";
 import { pinsOf } from "./comments.js";
 import { addEdit } from "./edits.js";
 import { checkKey } from "./system-data.js";
 import { forPage, normalizeKnobs, usable } from "./tweaks.js";
-
-/** As the artifact viewer's frame (`web/sheets/viewers.js`): scripts and forms run; the app and its cookies are out of reach. */
-export const SANDBOX =
-    "allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads";
-export const ALLOW = "fullscreen; clipboard-write; accelerometer; gyroscope";
-
-export const frameUrl = (conversation, id, version) =>
-    `/a/${conversation}/${encodeURIComponent(id)}/${version}`;
 
 const MIN_CROP = 160;
 const CROP_PAD = 24;
@@ -25,7 +16,6 @@ const NO_KNOBS = [];
 const NO_VALUES = {};
 /** The bridge takes at most 100 values in one message. */
 const BATCH = 100;
-const num = (value) => typeof value === "number" && Number.isFinite(value);
 
 export function createCanvas(env) {
     const { pocket, store, data, parts } = env;
@@ -48,20 +38,6 @@ export function createCanvas(env) {
                 ${children}
             </div>
         </div>`;
-    }
-
-    /** A frame that only shows (compare, thumbnails, the deck's present mode before it is wired): no bridge. */
-    function Still({ src, title, interactive = true, lazy = false }) {
-        return html`<iframe
-            class="dsn-frame"
-            src=${src}
-            sandbox=${SANDBOX}
-            allow=${ALLOW}
-            title=${title}
-            loading=${lazy ? "lazy" : "eager"}
-            style=${interactive ? "" : "pointer-events:none"}
-            tabindex=${interactive ? undefined : "-1"}
-        ></iframe>`;
     }
 
     /** The zoom, the size, and the backdrop: a small bar over the canvas. */
@@ -117,7 +93,6 @@ export function createCanvas(env) {
     /** The design's page, in the frame with the bridge, scaled to the room. */
     function CanvasView({ s, design, version, size, readOnly }) {
         const room = useRef(null);
-        const frame = useRef(null);
         const roomSize = useSize(room);
         const [ready, setReady] = useState(0);
         const [loaded, setLoaded] = useState(false);
@@ -134,8 +109,7 @@ export function createCanvas(env) {
             { w: size.w, h: shownHeight(size, crop) },
             { w: roomSize.w, h: roomSize.h - 40 },
         );
-        const src = frameUrl(s.conversation, design.id, version);
-        const key = `${src}#${s.reload}`;
+        const key = `${s.conversation}:${design.id}@${version}#${s.reload}`;
         const notes = s.notes[design.id];
         const comments = notes?.comments ?? [];
         const check = checkOptions(s, env.canvasDark(s));
@@ -154,123 +128,85 @@ export function createCanvas(env) {
         const knobs = s.knobsKey === key ? s.knobs : NO_KNOBS;
         const values = s.tweaks[design.id] ?? NO_VALUES;
 
-        // What the page says: the module's own handlers, current at every call (the bridge keeps the latest ones).
-        const hear = useRef(null);
+        // The app checks the inspector's data. A pick or an edit only applies while that mode is still on.
+        const pick = (target) => {
+            if (store.get().mode === "comment" && !readOnly) {
+                store.set({ draft: { artifact: design.id, version, target }, dock: "comments" });
+            }
+        };
 
-        hear.current = (message) => {
-            if (!message || typeof message !== "object") {
+        const edit = (target, before, after) => {
+            if (store.get().mode !== "edit" || readOnly) {
                 return;
             }
 
-            const state = store.get();
+            const at = `${design.id}@${version}`;
 
-            if (message.type === "pocket-picked" && state.mode === "comment" && !readOnly) {
-                store.set({
-                    draft: { artifact: design.id, version, target: message.target },
-                    dock: "comments",
+            store.set((now) => ({
+                edits: {
+                    ...now.edits,
+                    [at]: addEdit(now.edits[at] ?? [], { target, before, after }),
+                },
+            }));
+        };
+
+        const pin = (label, rect) => {
+            if (!rect) {
+                const number = Number(label);
+                const state = store.get();
+
+                if (state.dock === "check" && Number.isInteger(number)) {
+                    store.set({
+                        checkFocus: { number, at: Date.now() },
+                        checkSheet: Math.max(1, state.checkSheet),
+                    });
+                }
+
+                return;
+            }
+
+            // The room can be smaller than the frame: scroll it to the pin too.
+            const box = room.current?.querySelector(".dsn-scroll");
+            const stage = box?.querySelector(".dsn-stage");
+
+            if (box && stage) {
+                box.scrollTo({
+                    top: Math.max(
+                        0,
+                        stage.offsetTop + (rect.y + rect.height / 2) * scale - box.clientHeight / 2,
+                    ),
+                    left: Math.max(
+                        0,
+                        stage.offsetLeft + (rect.x + rect.width / 2) * scale - box.clientWidth / 2,
+                    ),
+                    behavior: "smooth",
                 });
-            } else if (
-                message.type === "pocket-text-edited" &&
-                state.mode === "edit" &&
-                !readOnly &&
-                message.target &&
-                typeof message.before === "string" &&
-                typeof message.after === "string"
-            ) {
-                const at = `${design.id}@${version}`;
-
-                store.set((now) => ({
-                    edits: {
-                        ...now.edits,
-                        [at]: addEdit(now.edits[at] ?? [], {
-                            target: message.target,
-                            before: message.before,
-                            after: message.after,
-                        }),
-                    },
-                }));
-            } else if (message.type === "pocket-size") {
-                setContent(message.height);
-            } else if (message.type === "pocket-pin") {
-                if (message.tap === true) {
-                    const number = Number(message.label);
-
-                    if (state.dock === "check" && Number.isInteger(number)) {
-                        store.set({
-                            checkFocus: { number, at: Date.now() },
-                            checkSheet: Math.max(1, state.checkSheet),
-                        });
-                    }
-                } else if (message.rect) {
-                    // The room can be smaller than the frame: scroll it to the pin too.
-                    const box = room.current?.querySelector(".dsn-scroll");
-                    const stage = box?.querySelector(".dsn-stage");
-
-                    if (box && stage) {
-                        box.scrollTo({
-                            top: Math.max(
-                                0,
-                                stage.offsetTop +
-                                    (message.rect.y + message.rect.height / 2) * scale -
-                                    box.clientHeight / 2,
-                            ),
-                            left: Math.max(
-                                0,
-                                stage.offsetLeft +
-                                    (message.rect.x + message.rect.width / 2) * scale -
-                                    box.clientWidth / 2,
-                            ),
-                            behavior: "smooth",
-                        });
-                    }
-                }
-            } else if (message.type === "pocket-tweaks") {
-                store.set({ knobs: normalizeKnobs(message.knobs), knobsKey: key });
-            } else if (
-                message.type === "pocket-deck" &&
-                num(message.slides) &&
-                message.slides > 0 &&
-                num(message.current)
-            ) {
-                const slides = Math.min(500, Math.round(message.slides));
-                const want = pendingSlide.current;
-                let current = Math.max(0, Math.round(message.current));
-
-                // A page that loaded again starts on its first slide: go back to the one the person was on, once.
-                pendingSlide.current = 0;
-
-                if (
-                    want > 0 &&
-                    want < slides &&
-                    current !== want &&
-                    send({ type: "pocket-goto", slide: want })
-                ) {
-                    current = want;
-                }
-
-                store.set({ deck: { slides, current }, slide: current });
             }
         };
 
-        const bridge = useArtifactBridge(frame, {
-            artifact: design.id,
-            source: `the design “${design.title}”`,
-            enabled: true,
-            onMessage: (message) => hear.current(message),
-            onReady: () => setReady((count) => count + 1),
-        });
-        const supported = typeof bridge?.send === "function";
-        const send = (message) => (supported ? bridge.send(message) === true : false);
+        const deck = (count, index) => {
+            if (count === 0) {
+                return;
+            }
 
-        // For other parts of the workspace (the slide strip, the dock): a way to talk to this frame.
-        env.frame.current = {
-            send,
-            supported,
-            goto: (slide) => send({ type: "pocket-goto", slide }),
+            const slides = Math.min(500, count);
+            const want = pendingSlide.current;
+
+            // A page that loaded again starts on its first slide: go back to the one the person was on, once.
+            pendingSlide.current = 0;
+            const moved =
+                want > 0 && want < slides && index !== want && env.frame.current?.goto(want);
+            const current = moved ? want : index;
+
+            store.set({ deck: { slides, current }, slide: current });
         };
 
-        useEffect(() => () => (env.frame.current = null), []);
-        useEffect(() => void store.set({ bridge: supported }), [supported]);
+        const connected = (controls) => {
+            env.frame.current = controls;
+            setReady((count) => count + 1);
+        };
+
+        pocket.useLayoutEffect(() => () => (env.frame.current = null), [key]);
 
         // A new page: what it said about itself is gone until it says it again.
         useEffect(() => {
@@ -282,8 +218,8 @@ export function createCanvas(env) {
 
         // The mode: the page's inspector for a comment, contenteditable text for an edit.
         useEffect(() => {
-            send({ type: "pocket-inspect", on: s.mode === "comment" && !readOnly });
-            send({ type: "pocket-edit-text", on: s.mode === "edit" && !readOnly });
+            env.frame.current?.inspect(s.mode === "comment" && !readOnly);
+            env.frame.current?.editText(s.mode === "edit" && !readOnly);
         }, [ready, s.mode, readOnly]);
 
         // Numbered pins on the elements that have open comments on this version.
@@ -293,7 +229,7 @@ export function createCanvas(env) {
             .join("\n")}`;
 
         useEffect(() => {
-            send({ type: "pocket-highlight", targets: targets.slice(0, 100) });
+            env.frame.current?.highlight(targets.slice(0, 100));
         }, [ready, pinKey]);
 
         // The saved tweaks, once the page has said what its knobs are and the server what was saved.
@@ -324,7 +260,7 @@ export function createCanvas(env) {
                 }
             }
 
-            if (Object.keys(out).length > 0 && send({ type: "pocket-tweak-set", values: out })) {
+            if (Object.keys(out).length > 0 && env.frame.current?.tweak(out)) {
                 sent.current.values = next;
             }
         }, [key, ready, knobs, values]);
@@ -366,7 +302,7 @@ export function createCanvas(env) {
                     names.slice(at, at + BATCH).map((name) => [name, out[name]]),
                 );
 
-                all = send({ type: "pocket-tweak-set", values: part }) && all;
+                all = env.frame.current?.tweak(part) && all;
             }
 
             if (all) {
@@ -382,36 +318,34 @@ export function createCanvas(env) {
         >
             <div class="dsn-scroll" data-no-swipe>
                 <${Stage} size=${size} scale=${scale} label=${design.title} crop=${crop}>
-                    <iframe
-                        ref=${frame}
+                    <${env.artifacts.Frame}
                         key=${key}
+                        conversationId=${s.conversation}
+                        id=${design.id}
+                        version=${version}
+                        mode="interactive"
                         class=${`dsn-frame wait ${loaded ? "loaded" : ""}`}
-                        src=${src}
-                        style=${s.backdrop === "auto" ? undefined : `color-scheme:${s.backdrop}`}
-                        sandbox=${SANDBOX}
-                        allow=${ALLOW}
-                        title=${design.title}
+                        colorScheme=${s.backdrop === "auto" ? undefined : s.backdrop}
                         onLoad=${() => setLoaded(true)}
-                    ></iframe>
+                        onReady=${connected}
+                        onPick=${pick}
+                        onEdit=${edit}
+                        onSize=${setContent}
+                        onPin=${pin}
+                        onTweaks=${(knobs) => store.set({ knobs: normalizeKnobs(knobs), knobsKey: key })}
+                        onDeck=${deck}
+                    />
                 <//>
             </div>
             ${!loaded && html`<div class="dsn-loading"><${pocket.Spinner} label="Loading the design" /></div>`}
             ${
                 s.mode === "comment" &&
                 !s.draft &&
-                html`<div class="dsn-hint" key=${s.mode}>
-                    ${
-                        supported
-                            ? "Tap an element to comment"
-                            : "Pointing needs the frame's inspector"
-                    }
-                </div>`
+                html`<div class="dsn-hint" key=${s.mode}>Tap an element to comment</div>`
             }
             ${
                 s.mode === "edit" &&
-                html`<div class="dsn-hint" key=${s.mode}>
-                    ${supported ? "Tap text to change it" : "Editing needs the frame's inspector"}
-                </div>`
+                html`<div class="dsn-hint" key=${s.mode}>Tap text to change it</div>`
             }
             ${
                 (roomSize.h === 0 || roomSize.h >= (s.dock === null ? 200 : 360)) &&
@@ -420,5 +354,5 @@ export function createCanvas(env) {
         </div>`;
     }
 
-    return { Stage, Still, CanvasView, ZoomBar };
+    return { Stage, CanvasView, ZoomBar };
 }

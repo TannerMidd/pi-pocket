@@ -1,0 +1,12 @@
+{
+    "title": "Peek tiles",
+    "order": 62,
+    "default": "on",
+    "commands": ["peek"],
+    "library": {
+        "group": "Creation & display",
+        "icon": "tiles",
+        "line": "Watch other sessions beside the open one.",
+        "order": 262
+    }
+}

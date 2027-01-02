@@ -1,5 +1,5 @@
 import { cleanUp, openApp, root, scriptedModel } from "./helpers.ts";
-import { scanCode, scanFiles, stripComments, themePalette } from "../src/server/gallery/reach.ts";
+import { scanCode, scanFiles, stripComments } from "../src/server/gallery/reach.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -280,21 +280,6 @@ test("the scan of several files is one scan of their code", () => {
 
     assert.deepEqual(scanned.network, ["one.dev", "two.dev", "addresses it builds at run time"]);
     assert.deepEqual(scanned.files, ["files it writes"]);
-});
-
-test("a theme's palette is read from its colors files, and null where it has none", () => {
-    const dark = 'mode = "dark"\nbackground = "#101010"\nforeground = "#eeeeee" # light on dark\n';
-    const light = 'background = "#ffffff"\nforeground = "#111111"\n';
-
-    assert.deepEqual(themePalette(dark, light), {
-        colors: { mode: "dark", background: "#101010", foreground: "#eeeeee" },
-        colorsLight: { background: "#ffffff", foreground: "#111111", mode: "light" },
-    });
-    assert.deepEqual(themePalette(dark, undefined), {
-        colors: { mode: "dark", background: "#101010", foreground: "#eeeeee" },
-        colorsLight: null,
-    });
-    assert.deepEqual(themePalette(undefined, undefined), { colors: null, colorsLight: null });
 });
 
 const chat = `/** Calls out. */

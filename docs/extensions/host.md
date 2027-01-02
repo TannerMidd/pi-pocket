@@ -2,9 +2,9 @@
 
 The host is the first argument of a module's default export. A module gets the app's services only through the host, and adds to the app through `web` ([Adding to the app](app.md)). The host stays the same while modules load again. Its members are in [the host reference](reference/host.md).
 
-## Public and internal members
+## One public host
 
-[The host reference](reference/host.md) lists the public members, and the types file has them. The host has more members, for Pi Pocket's built-in modules only, such as `pip`, `gallery`, and `memory`. They are internal: they are not in the types file, and they can change in any release. Do not use them in a drop-in ([API stability](policies/api-stability.md)).
+[The host reference](reference/host.md) and the types file describe the same host for built-in modules and drop-ins. Use [public package imports](reference/types.md#server-imports) for shared utilities, and [services](reference/web.md#provide) for optional peers. Do not import server internals. A service name does not give a module the provider's permissions, identity or settings.
 
 ## Text from other places
 
@@ -43,6 +43,18 @@ A module that calls a member that is not there fails when it first uses it, in e
 A shaper can change what a provider bills, or how it answers. Tell the owner that before you ask them to turn the module on.
 
 `host.registerModelProvider(provider, config)` adds a model provider to Pi, or changes one, with Pi's own provider config. Pass the returned function to `web.onDispose`, so the provider goes with the module. The last registration of a name wins, and a registration with a built-in provider's name and another `baseUrl` sends the owner's stored key there. See [`registerModelProvider`](reference/host.md#registermodelprovider).
+
+`host.registerNativeProvider(provider, options)` (experimental since 1.0.0) is for a provider that answers by itself, such as one that asks another program on this computer. Claude Code in Pi Pocket is one: `src/server/extensions/claude-code.ts`. `host.requestPlace` says which conversation a request is from, and `host.agentEnv` makes the environment for the program. See [`registerNativeProvider`](reference/host.md#registernativeprovider).
+
+## Local models
+
+Experimental since 1.0.0. A module can run a model of its own on the server, as Hush and Pippen voice do. Both use only what is here:
+
+- `pi-pocket/api/local-models` downloads a model's files, checked by size and SHA-256 against a manifest that the module pins, swaps them in, and runs the model in a child process that ends when it is idle.
+- `pi-pocket/api/onnx-runtime` gives the version of ONNX Runtime that Pi Pocket pins, and whether it runs on this platform.
+- [`host.installOnnxRuntime`](reference/host.md#installonnxruntime) installs that version. Only the owner's own request can start it.
+
+For text to classify, use [`host.classify`](reference/host.md#classify). `pi-pocket/api/local-classifier` has the name of the classifier that runs on this server, and how much of a message it reads.
 
 ## Types
 

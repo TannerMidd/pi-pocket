@@ -6,13 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-    DOWNLOAD_MAX_ATTEMPTS,
-    DOWNLOAD_RETRY_BACKOFF_MS,
-    DOWNLOAD_STALL_MS,
     downloadModelBundle,
     downloadVerifiedFile,
     type ModelManifest,
-} from "../src/server/extensions/local-models/local-model.ts";
+} from "../src/server/api/local-models.ts";
 
 /** Generous stall window for tests that never expect the watchdog to fire. */
 const NO_STALL_MS = 5_000;
@@ -78,12 +75,6 @@ function parseRangeStart(header: string | undefined): number | undefined {
 
     return match === null ? undefined : Number(match[1]);
 }
-
-test("default watchdog and retry constants have expected values", () => {
-    assert.equal(DOWNLOAD_STALL_MS, 15_000);
-    assert.equal(DOWNLOAD_MAX_ATTEMPTS, 5);
-    assert.equal(DOWNLOAD_RETRY_BACKOFF_MS, 500);
-});
 
 test("stall watchdog aborts a hung stream and resumes via Range on a fresh connection across redirects", async () => {
     const payload = randomBytes(32 * 1024);

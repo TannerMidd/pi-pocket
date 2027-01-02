@@ -19,6 +19,9 @@
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { PocketApp } from "./app.ts";
+import { dropInDigest } from "./dropin-digest.ts";
+import { moduleTree } from "./module-edits.ts";
+import { pathKey } from "./checked-sources.ts";
 import { describe, HttpError } from "./errors.ts";
 import { POCKET_API } from "./extension-web.ts";
 import { fileDiff } from "./gallery/diff.ts";
@@ -63,7 +66,8 @@ import {
     themePalette,
     usable,
 } from "./gallery/reach.ts";
-import { shareDraft, shareThemeDraft } from "./gallery/share.ts";
+import { checkGalleryBundle, shareDraft, shareThemeDraft } from "./gallery/share.ts";
+import { browserSummary } from "./browser-review.ts";
 import {
     changedThemeFiles,
     innerPath,
@@ -236,7 +240,8 @@ export class Gallery {
         return this.#app.themes.dir;
     }
 
-    #exclusive<T>(work: () => Promise<T>): Promise<T> {
+    /** Keep npm and gallery changes to the same drop-in folder in one queue. */
+    exclusive<T>(work: () => Promise<T>): Promise<T> {
         const run = this.#queue.then(work, work);
 
         this.#queue = run.catch(() => {});
@@ -692,6 +697,35 @@ export class Gallery {
 
     // ─── Reading an extension's code ─────────────────────────────────────────────────
 
+    /** Only read the full browser payload when the owner asks for its source or approves it.
+     * The background Gallery scan intentionally skips binary files. */
+    async #browser(entry: Entry, files: Fetched[], update = false) {
+        if (!files.some((file) => /\.(?:m?js|wasm)$/i.test(file.name))) {
+            return [];
+        }
+
+        const packages = new Set(Object.keys(pocketPackage.dependencies ?? {}));
+        const bundle = await checkGalleryBundle(
+            entry.name,
+            entry.pocketApi,
+            files,
+            packages,
+            entry.declares,
+            "review",
+        );
+
+        if (bundle) {
+            return browserSummary(bundle, this.#app.webs.live(`${entry.name}.ts`), update);
+        }
+
+        // Original Gallery packages need not use npm syntax. Be conservative on those.
+        const bytes = files.reduce((n, file) => n + file.bytes.length, 0);
+
+        return [
+            `Browser: up to ${bytes} bytes. Access is not fixed. Check the source for WebAssembly and workers.`,
+        ];
+    }
+
     /** An extension's files, to read: as installed here, or, before it is, from its pinned commit (checked). */
     async source(name: string, signal?: AbortSignal) {
         const provenance = await this.#provenance(name);
@@ -742,16 +776,30 @@ export class Gallery {
 
         if (provenance !== undefined) {
             const files = [];
+            const local: Fetched[] = [];
 
             for (const file of provenance.entry.files) {
                 const bytes = await readInstalled(this.#dropIns(), name, file.name);
+
+                if (bytes) {
+                    local.push({ name: file.name, bytes });
+                }
 
                 files.push(
                     shown(file.name, bytes, bytes !== undefined && sha256(bytes) === file.sha256),
                 );
             }
 
-            return { name, title: provenance.entry.title, from: "installed" as const, files };
+            return {
+                name,
+                title: provenance.entry.title,
+                from: "installed" as const,
+                files,
+                commit: provenance.entry.source.commit,
+                browser: await this.#browser(provenance.entry, local).catch(() => [
+                    "Browser files changed. Check the source before turning it on.",
+                ]),
+            };
         }
 
         const { entry } = await this.#listed(name);
@@ -761,6 +809,8 @@ export class Gallery {
             name,
             title: entry.title,
             from: "index" as const,
+            pin: pinOf(entry),
+            browser: await this.#browser(entry, files),
             files: files.map((file) => shown(file.name, file.bytes, true)),
         };
     }
@@ -802,7 +852,7 @@ export class Gallery {
      * drop-in of that name before does not turn it on.
      */
     install(name: string, pin: unknown, signal?: AbortSignal): Promise<Installed | InstalledTheme> {
-        return this.#exclusive(async () => {
+        return this.exclusive(async () => {
             const theme = await this.#themeOf(name, true);
 
             if (theme?.listed !== undefined) {
@@ -836,6 +886,14 @@ export class Gallery {
             }
 
             const files = await this.#fetchFiles(entry, signal);
+
+            await checkGalleryBundle(
+                entry.name,
+                entry.pocketApi,
+                files,
+                new Set(Object.keys(pocketPackage.dependencies ?? {})),
+                entry.declares,
+            );
 
             // Off before its files appear, so the loader never loads it on its own.
             this.#app.config.setExtensionEnabled(`${name}.ts`, false);
@@ -883,7 +941,10 @@ export class Gallery {
             throw new HttpError(409, "The index changed since you looked: look at it again");
         }
 
-        return { provenance, entry, read, files: await this.#fetchFiles(entry, signal) };
+        const files = await this.#fetchFiles(entry, signal);
+        const browser = await this.#browser(entry, files, true);
+
+        return { provenance, entry, read, files, browser };
     }
 
     /**
@@ -898,7 +959,7 @@ export class Gallery {
             }
         }
 
-        const { provenance, entry, files } = await this.#offered(name, signal);
+        const { provenance, entry, files, browser } = await this.#offered(name, signal);
         const before = provenance.entry;
 
         // As the update would refuse: a change that could not be put back waits for the next start.
@@ -1007,6 +1068,7 @@ export class Gallery {
             files: changes,
             edited,
             declares: { before: before.declares, after: entry.declares },
+            browser,
             enabled: this.#app.loader.enabled(`${name}.ts`),
         };
     }
@@ -1021,7 +1083,7 @@ export class Gallery {
         enabled: unknown,
         signal?: AbortSignal,
     ): Promise<(Installed | InstalledTheme) & { restart: boolean }> {
-        return this.#exclusive(async () => {
+        return this.exclusive(async () => {
             if ((await this.#provenance(name)) === undefined) {
                 const theme = await themeProvenance(this.#themes(), name);
 
@@ -1062,6 +1124,12 @@ export class Gallery {
                 next,
             );
 
+            // The owner approved these very bytes: when it is on, they load now as the approved ones. The
+            // digest is of the placed files, once each still is what the index names; else they wait for a card.
+            if (this.#app.loader.enabled(`${name}.ts`)) {
+                await this.#approvePlaced(name, entry);
+            }
+
             const state = await this.#state(next, read);
 
             this.#app.ownerNotice(
@@ -1073,9 +1141,62 @@ export class Gallery {
         });
     }
 
+    /** Load the placed files of an update that the owner approved, as the approved ones. A failure is the owner's notice. */
+    async #approvePlaced(name: string, entry: Provenance["entry"]): Promise<void> {
+        const file = `${name}.ts`;
+        let digest: string;
+
+        try {
+            // Exactly the previewed files: any other file of the module (a manifest added since, say) is a new save,
+            // which waits for its card.
+            // 1 key for each name.
+            const listed = new Set(
+                [...entry.files.map((each) => each.name), `${name}.gallery.json`].map(pathKey),
+            );
+            // Only code and the manifest count: data, logs and caches that the module writes are ignored.
+            const counted = (file: string) =>
+                /\.[cm]?[jt]s$/i.test(file) || pathKey(file) === pathKey("pocket.json");
+            const present = [...moduleTree(this.#dropIns(), name, counted).keys()];
+            const keys = present.map(pathKey);
+            const extra = present.filter(
+                (path, at) => !listed.has(keys[at]!) || keys.indexOf(keys[at]!) !== at,
+            );
+
+            if (extra.length > 0) {
+                this.#app.ownerNotice(
+                    "warning",
+                    `${entry.title} was updated, but ${extra.join(", ")} is not one of its files: it waits for a card, and the version before runs.`,
+                );
+
+                return;
+            }
+
+            digest = dropInDigest(this.#dropIns(), file);
+
+            for (const each of entry.files) {
+                const bytes = await readInstalled(this.#dropIns(), name, each.name);
+
+                if (bytes === undefined || sha256(bytes) !== each.sha256) {
+                    return;
+                }
+            }
+        } catch {
+            return;
+        }
+
+        try {
+            await this.#app.reloadExtension(file, digest);
+        } catch (error) {
+            this.#app.ownerNotice(
+                "warning",
+                `${entry.title} was updated, but its new version did not load: ${describe(error)}`,
+            );
+        }
+    }
+
     /** Remove an extension the gallery installed: turned off first when it is on, then its files and its provenance. */
     uninstall(by: { id: string }, name: string): Promise<void> {
-        return this.#exclusive(async () => {
+        return this.exclusive(async () => {
             const provenance = await this.#provenance(name);
             const theme =
                 provenance === undefined ? await themeProvenance(this.#themes(), name) : undefined;

@@ -1,0 +1,13 @@
+{
+    "title": "Scheduled messages",
+    "order": 90,
+    "default": "on-in-old-profiles",
+    "tools": ["schedule"],
+    "commands": ["schedule"],
+    "library": {
+        "group": "Agents & automation",
+        "icon": "clock",
+        "line": "Send a message later or on repeat.",
+        "order": 40
+    }
+}

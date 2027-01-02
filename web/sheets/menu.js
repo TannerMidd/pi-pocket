@@ -1,21 +1,15 @@
 // The menu: what can be done in this session and in the app.
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { assistantEnabled, openAssistant } from "../assistant-mode.js";
-import { recordKey, shortcutKeys, shortcutText } from "../assistant-shortcut.js";
-import { browserAvailable, displayUrl, setBrowserOpen } from "../browser.js";
+import { useLayoutEffect, useRef } from "preact/hooks";
 import { chatUnread } from "../chat.js";
-import { schedulesAvailable, triggersOn, watchAvailable, watchPr } from "../commands.js";
-import { extensionMenuItems, safeMode, topbarMenuItems } from "../extension-ui.js";
+import { commandPlace, extensionMenuItems, safeMode, topbarMenuItems } from "../extension-ui.js";
 import { hostMenu } from "../embedder.js";
-import { useChanges } from "../diff.js";
-import { artifactsAvailable, widgetsAvailable, workersAvailable } from "../features.js";
-import { filesAvailable, setFilesOpen } from "../files-panel.js";
-import { peeksOn, togglePeeks } from "../peeks.js";
+import { openFind } from "../find-open.js";
+import { workersAvailable } from "../delegation.js";
 import { modelRefreshAvailable, refreshModels } from "../model-refresh.js";
 import { openWalkthrough } from "../onboarding.js";
-import { openPip, pipAvailable, pipUnread } from "../pip.js";
+import { openActions } from "../session-actions.js";
 import { setArchived } from "../sessions.js";
-import { openSubagent, openSubagents } from "../subagents.js";
+import { openSubagent } from "../subagents.js";
 import {
     actions,
     api,
@@ -32,42 +26,18 @@ import {
     store,
     worktreeReleasedOf,
 } from "../store.js";
-import { defineItem, slotItems } from "../slots.js";
-import { moduleDictationAvailable } from "../voice.js";
-import { speechAvailable, speechProvider, unlockSpeech } from "../speech.js";
-import { isPinned, lookLabel, prefs, setPrefs, togglePin } from "../theme.js";
+import { describeSections, screenRows } from "../screen-view.js";
+import { defineItem, layoutItems, slotItems } from "../slots.js";
+import { appPreferences, plainAppPreferences } from "../pip-settings.js";
+import { settingsRows } from "../settings-rows.js";
+import { isPinned, lookLabel, togglePin } from "../theme.js";
 import { currentTrust, trustAvailable } from "../trust.js";
 import { branchAvailable, headLabel } from "./branch.js";
-import { memoryAvailable, memoryHint, useMemory } from "./memory.js";
 import { defaultLabel, defaultsKept } from "./model.js";
-import {
-    copyText,
-    html,
-    Icon,
-    item,
-    modelLabel,
-    PlaceTile,
-    Sheet,
-    shortPath,
-    Switch,
-} from "../ui.js";
+import { copyText, html, Icon, item, modelLabel, PlaceTile, Sheet, shortPath } from "../ui.js";
 
 // Key hints are for people with a keyboard: a touch screen has none.
 const touch = matchMedia("(pointer: coarse)").matches;
-
-/** The menu's word on the session's schedules: how many go out, and how many are paused. */
-function schedulesHint(schedules) {
-    const paused = schedules.filter((each) => each.paused !== undefined).length;
-    const coming = schedules.length - paused;
-
-    if (schedules.length === 0) {
-        return "none";
-    }
-
-    return [coming > 0 && `${coming} coming`, paused > 0 && `${paused} paused`]
-        .filter(Boolean)
-        .join(" · ");
-}
 
 function extensionsHint() {
     const { guard } = store.state;
@@ -90,96 +60,18 @@ function Places({ common = false }) {
         return null;
     }
 
-    return filesAvailable()
-        ? html`<${PlacesWithChanges} common=${common} />`
-        : html`<${PlacesGrid} common=${common} />`;
-}
-
-/** Only people who can open Files request its shared changes data, just as the top bar does. */
-function PlacesWithChanges({ common }) {
-    const { changes } = useChanges();
-
-    return html`<${PlacesGrid} changes=${changes} common=${common} />`;
+    return html`<${PlacesGrid} common=${common} />`;
 }
 
 /**
- * The app's own places, items of the `places` slot (slots.js), which a person can hide and reorder in Appearance, with
- * extensions' panels after them. Each gets `{ changes }`: the folder's changes, for the count on Changes.
+ * The app's own places, items of the `places` slot (slots.js), which a person can hide and reorder in Appearance. Those of
+ * modules (`pocket.place`, `pocket.panel`) come between them, or after them.
  */
 const PLACES = [
     {
-        id: "core:files",
-        label: "Files",
-        place: () =>
-            filesAvailable() && {
-                icon: "folder",
-                on: store.state.filesOpen && store.state.filesTab === "files",
-                run: () => setFilesOpen(true, "files"),
-            },
-    },
-    {
-        id: "core:changes",
-        label: "Changes",
-        place({ changes }) {
-            // Match the top bar: uncommitted files in a repository, Pi's edits elsewhere, plus any unlisted files.
-            const count = changes
-                ? changes.files.length +
-                  (changes.repo ? 0 : changes.piOnly.length) +
-                  (changes.more ?? 0)
-                : 0;
-
-            return (
-                filesAvailable() && {
-                    icon: "diff",
-                    count,
-                    counted: count === 1 ? "changed file" : "changed files",
-                    on: store.state.filesOpen && store.state.filesTab === "changes",
-                    run: () => setFilesOpen(true, "changes"),
-                }
-            );
-        },
-    },
-    {
-        id: "core:browser",
-        label: "Browser",
-        available: browserAvailable,
-        place() {
-            const { browser, browserOpen } = store.state;
-
-            return {
-                icon: "globe",
-                on: browserOpen,
-                dot: browser?.open && browser.url !== "" && browser.url !== "about:blank",
-                run: () => {
-                    setBrowserOpen(true);
-                    closeSheet();
-                },
-            };
-        },
-    },
-    {
-        id: "core:artifacts",
-        label: "Artifacts",
-        available: artifactsAvailable,
-        place: () => ({
-            icon: "artifact",
-            count: store.state.view.artifacts.length,
-            run: () => openSheet({ type: "artifacts" }),
-        }),
-    },
-    {
-        id: "core:widgets",
-        label: "Widgets",
-        available: widgetsAvailable,
-        place: () => ({
-            icon: "widget",
-            on: store.state.sheet?.type === "widgets",
-            run: () => openSheet({ type: "widgets" }),
-        }),
-    },
-    {
         id: "core:chat",
         label: "Chat",
+        order: 300,
         place: () =>
             collab() && {
                 icon: "chat",
@@ -191,12 +83,14 @@ const PLACES = [
     {
         id: "core:find",
         label: "Find",
-        place: () => ({ icon: "search", run: () => openSheet({ type: "find" }) }),
+        order: 400,
+        place: () => ({ icon: "search", run: () => openFind() }),
     },
     {
         // Ctrl K's launcher, for touch screens that have no keyboard to open it.
         id: "core:launcher",
         label: "Launcher",
+        order: 500,
         place: () =>
             touch && {
                 icon: "command",
@@ -209,51 +103,27 @@ const PLACES = [
     {
         id: "core:branch",
         label: "Branch",
+        order: 600,
         place: () =>
             branchAvailable() && { icon: "fork", run: () => openSheet({ type: "branch" }) },
     },
-    {
-        id: "core:pip",
-        label: "PiP",
-        available: pipAvailable,
-        place: () => ({
-            icon: "pip",
-            dot: pipUnread(),
-            dotLabel: "something new",
-            run: () => {
-                openPip();
-                closeSheet();
-            },
-        }),
-    },
-    {
-        id: "core:peeks",
-        label: "Peeks",
-        place: () =>
-            store.state.server?.peeks === true && {
-                icon: "tiles",
-                on: peeksOn(),
-                run: () => {
-                    togglePeeks();
-                    closeSheet();
-                },
-            },
-    },
 ];
 
-PLACES.forEach(({ id, label, available, place }, index) =>
+PLACES.forEach(({ id, label, available, order, place }) =>
     defineItem("places", {
         id,
         label,
         available,
-        order: (index + 1) * 100,
+        order,
         render(context) {
             const shown = place(context);
 
             // As before slots: `data-place="files"`, which tests and themes may select.
             return (
                 shown &&
-                html`<${PlaceTile} place=${{ id: id.replace(/^core:/, ""), label, ...shown }} />`
+                html`<${PlaceTile}
+                    place=${commandPlace(id, { id: id.replace(/^core:/, ""), label, ...shown })}
+                />`
             );
         },
     }),
@@ -269,8 +139,8 @@ const COMMON = new Set([
     "core:peeks",
 ]);
 
-function PlacesGrid({ changes = null, common }) {
-    const places = slotItems("places", { changes });
+function PlacesGrid({ common }) {
+    const places = slotItems("places");
     const shown = common ? places.filter(({ id }) => COMMON.has(id)) : places;
 
     return shown.length > 0
@@ -284,14 +154,36 @@ function PlacesGrid({ changes = null, common }) {
  */
 export function PlacesSheet() {
     const conversation = store.state.view.conversation;
+    const showMenu = () => openSheet({ type: "menu", fromPlaces: true });
+    const menu = item("Session menu", showMenu);
+
+    const describe = () => {
+        const shown = conversation ? slotItems("places") : [];
+
+        return {
+            ...describeSections([...shown.map(({ id, node }) => [id, node]), ["Menu", menu]]),
+            replace() {
+                const names = new Map(
+                    layoutItems("places").map(({ item }) => [item.id, item.label]),
+                );
+                const places = screenRows("place", shown, ({ id }) => ({
+                    id,
+                    label: names.get(id) ?? id,
+                }));
+
+                return { model: { places: places.list }, actions: { menu: showMenu } };
+            },
+        };
+    };
 
     return html`<${Sheet}
         title=${conversation?.title ?? "Open"}
         onClose=${closeSheet}
         className="places-sheet"
+        describe=${describe}
     >
         <${Places} />
-        ${item("Session menu", () => openSheet({ type: "menu", fromPlaces: true }))}
+        ${menu}
     <//>`;
 }
 
@@ -396,9 +288,9 @@ export function MenuFrame({ title, eyebrow = "Pi Pocket", children }) {
             eyebrow=${eyebrow}
             onClose=${closeSheet}
             className="nav-menu grouped-menu"
-        >
-            ${children}
-        <//>
+            replace=${() => menuController(sheet)}
+            sections=${[children].flat().map((group, index) => [group?.props?.["data-group"] ?? `group-${index + 1}`, group])}
+        />
     </div>`;
 }
 
@@ -409,7 +301,10 @@ export function menuGroup(title, rows, extra = null) {
         return null;
     }
 
-    return html`<section class="group menu-group">
+    // Its name for a person's own view of the menu (`Sheet`): the title in small letters.
+    const name = title?.toLowerCase().replace(/[^a-z]+/g, "-");
+
+    return html`<section class="group menu-group" data-group=${name}>
         ${
             (title || extra) &&
             html`<div class="menu-group-head">
@@ -455,6 +350,49 @@ const TITLES = {
 };
 
 const openSection = (section) => openSheet({ type: "menu", section });
+
+// Separate a destination from what it can do. In particular never turn the list of
+// rendered controls into a list of callbacks (it also has Restart and Sign out).
+function menuController(sheet) {
+    const choices = [
+        ["settings", TITLES.settings],
+        ["ext", TITLES.ext],
+        ["appearance", "Appearance"],
+        ["shortcuts", "Keyboard shortcuts"],
+        ["models", "Pocket Models"],
+        ["spend", "Spend"],
+        ["extensions", "Extensions"],
+        ...(collab()
+            ? [
+                  ["notifications", "Notifications"],
+                  ["people", "People"],
+              ]
+            : []),
+        ...(store.state.me?.role === "owner" ? [["providers", "Providers"]] : []),
+        ...(store.state.view.conversation
+            ? ["all", "commands", "manage", "context"].map((id) => [id, TITLES[id]])
+            : []),
+    ];
+    const rows = screenRows("destination", choices, ([id, label]) => ({ id, label }));
+
+    return {
+        model: { section: sheet?.section ?? "menu", destinations: rows.list },
+        actions: {
+            visit(id) {
+                if (!rows.find(id) || (id === "providers" && store.state.me?.role !== "owner")) {
+                    return;
+                }
+
+                if (Object.hasOwn(TITLES, id)) {
+                    openSection(id);
+                } else {
+                    openSheet({ type: id });
+                }
+            },
+        },
+    };
+}
+
 const sectionRow = (section, icon, label = TITLES[section]) =>
     menuRow(label, () => openSection(section), { icon, next: true });
 
@@ -479,19 +417,9 @@ function sessionAccess() {
 
 function quickRows() {
     const { conversation, session, steer } = sessionAccess();
-    const { branch, subagents = [], agent } = store.state.view;
-    const waiting = subagents.filter((each) => each.waiting).length;
-    const active = subagents.filter((each) => each.busy || each.waiting).length;
+    const { branch, agent } = store.state.view;
 
     return [
-        active > 0 &&
-            menuRow("Subagents", openSubagents, {
-                icon: "fork",
-                hint:
-                    waiting > 0
-                        ? `${waiting} needs approval, ${active} active`
-                        : `${active} working`,
-            }),
         conversation &&
             branchAvailable() &&
             menuRow("Branch", () => openSheet({ type: "branch" }), {
@@ -528,8 +456,22 @@ function quickRows() {
     ];
 }
 
+/** A module's row (`pocket.menu`), with its icon. */
+const moduleRow = ({ label, run, iconPath, hint, command }) =>
+    menuRow(command?.label ?? label, command?.run ?? run, {
+        icon: "grid",
+        iconPath,
+        hint: command ? null : hint,
+    });
+
+const moduleItem = ({ label, run, hint, command }) =>
+    command ? item(command.label, command.run) : item(label, run, hint);
+
 function overview(places) {
     const { conversation } = store.state.view;
+    const app = extensionMenuItems();
+    // A module's session rows (`group: "session"`) show here, one tap from the menu.
+    const own = conversation ? extensionMenuItems("session") : [];
     const all = html`<button class="menu-all" onClick=${() => openSection("all")}>
         All places <${Icon} name="chevron" size=${16} />
     </button>`;
@@ -538,40 +480,18 @@ function overview(places) {
         conversation && places && menuGroup("Places", html`<${Places} common />`, all),
         conversation &&
             menuGroup("This session", [
+                // Also in a subagent's conversation, which can have subagents of its own.
+                ...own.filter(({ first }) => first).map(moduleRow),
                 ...quickRows(),
-                // A module's session rows (`pocket.menu` with `group: "session"`) show here, one tap from the menu.
                 ...(conversation.kind === "session"
-                    ? extensionMenuItems("session").map((each) =>
-                          menuRow(each.label, each.run, {
-                              icon: "grid",
-                              iconPath: each.iconPath,
-                              hint: each.hint,
-                          }),
-                      )
+                    ? own.filter(({ first }) => !first).map(moduleRow)
                     : []),
                 // Extensions' top bar buttons that are not in the bar.
-                ...topbarMenuItems().map((each) =>
-                    menuRow(each.label, each.run, {
-                        icon: "grid",
-                        iconPath: each.iconPath,
-                        hint: each.hint,
-                    }),
-                ),
+                ...topbarMenuItems().map(moduleRow),
                 sectionRow("commands", "more", "More session commands"),
             ]),
         menuGroup("Application", [
-            assistantEnabled() &&
-                menuRow(
-                    "Assistant",
-                    () => {
-                        closeSheet();
-                        openAssistant();
-                    },
-                    {
-                        icon: "mic",
-                        hint: touch ? "Tap or hold to talk to PiP" : `Hold ${shortcutText()}`,
-                    },
-                ),
+            ...app.filter(({ first }) => first).map(moduleRow),
             menuRow("Appearance", () => openSheet({ type: "appearance" }), {
                 icon: "palette",
                 next: true,
@@ -588,13 +508,7 @@ function overview(places) {
                 next: true,
             }),
             // A module's app rows (`pocket.menu`), one tap from the menu, with or without a session.
-            ...extensionMenuItems().map((each) =>
-                menuRow(each.label, each.run, {
-                    icon: "grid",
-                    iconPath: each.iconPath,
-                    hint: each.hint,
-                }),
-            ),
+            ...app.filter(({ first }) => !first).map(moduleRow),
         ]),
     ];
 }
@@ -644,17 +558,6 @@ function workspaceGroups() {
             conversation &&
                 trustAvailable() &&
                 item("Project trust", () => openSheet({ type: "trust" }), trustHint()),
-            conversation &&
-                browserAvailable() &&
-                store.state.browserOpen &&
-                item(
-                    "Close the browser",
-                    () => {
-                        setBrowserOpen(false);
-                        closeSheet();
-                    },
-                    store.state.browser?.open && displayUrl(store.state.browser.url),
-                ),
         ]),
         menuGroup("Collaboration", [
             conversation &&
@@ -683,7 +586,7 @@ function workspaceGroups() {
     ];
 }
 
-function contextGroups(memory) {
+function contextGroups() {
     const { view } = store.state;
     const { conversation, steer, driving, session } = sessionAccess();
 
@@ -713,34 +616,35 @@ function contextGroups(memory) {
                     () => openSheet({ type: "reset" }),
                     "Pi starts fresh; history stays",
                 ),
-            conversation &&
-                memoryAvailable() &&
-                item("Memory", () => openSheet({ type: "memory" }), memoryHint(memory)),
+            ...(conversation ? extensionMenuItems("agent") : []).map(moduleItem),
         ]),
-        menuGroup("Automation", [
-            schedulesAvailable() &&
-                item(
-                    "Scheduled messages",
-                    () => openSheet({ type: "schedules" }),
-                    schedulesHint(view.schedules),
-                ),
-            watchAvailable() &&
-                steer &&
-                view.watch?.status !== "watching" &&
-                item(
-                    "Watch pull request",
-                    () => {
-                        closeSheet();
-                        attempt(() => watchPr());
-                    },
-                    "fix CI, answer reviews",
-                ),
-        ]),
+        menuGroup("Automation", extensionMenuItems("automation").map(moduleItem)),
     ];
 }
 
-function ContextPage() {
-    return contextGroups(useMemory());
+/** Archive, or its way back, as the session's own menu has it now (`session-actions.js`). */
+function archiveRow(conversation) {
+    const { sheet } = store.state;
+    const action = openActions({
+        stands: () => Boolean(sheet) && store.state.sheet === sheet,
+        leave: closeSheet,
+    });
+    const now = action("archive") ?? action("unarchive");
+
+    if (!now) {
+        // The session list is still on its way.
+        return item(conversation.archived ? "Unarchive" : "Archive", () => {
+            closeSheet();
+            setArchived([conversation.id], !conversation.archived);
+        });
+    }
+
+    return now.changed
+        ? html`<button class="list-item says-all" onClick=${now.run}>
+              <span>${now.label}</span>
+              ${now.hint && html`<span class="muted small">${now.hint}</span>`}
+          </button>`
+        : item(now.label, now.run);
 }
 
 function commands() {
@@ -763,162 +667,19 @@ function commands() {
                     <span>Export as Markdown</span>
                     <span class="muted small">full history</span>
                 </a>`,
-            session &&
-                steer &&
-                item(conversation.archived ? "Unarchive" : "Archive", () => {
-                    closeSheet();
-                    setArchived([conversation.id], !conversation.archived);
-                }),
+            session && steer && archiveRow(conversation),
         ]),
         menuGroup("Session setup", [
             workspaceGroups().some(Boolean) && sectionRow("manage", "folder"),
-            contextGroups(null).some(Boolean) && sectionRow("context", "sliders"),
+            contextGroups().some(Boolean) && sectionRow("context", "sliders"),
         ]),
     ];
-}
-
-const keyboardLikely = () => matchMedia("(any-pointer: fine)").matches;
-
-const assistantHelp = (on) =>
-    !on
-        ? "Off: the Assistant button and the shortcut do nothing."
-        : keyboardLikely()
-          ? `Hold ${shortcutText()} anywhere to talk to PiP.`
-          : "Hold the Assistant button to talk to PiP.";
-
-/** The Set up row's words: what Pocket Models does for Assistant mode here. */
-const assistantSetupHelp = () =>
-    moduleDictationAvailable()
-        ? "Local dictation ready."
-        : "Requires local dictation from Pocket Models.";
-
-/** Assistant mode's shortcut: a field that records the keys pressed in it, and Reset for the platform's default. */
-function ShortcutSetting({ disabled }) {
-    const [recording, setRecording] = useState(false);
-    // What the live line under the help says, and whether it is a refusal. `seq` makes the same words new again, so a
-    // screen reader says a second refusal too.
-    const [status, setStatus] = useState({ text: "", refused: false, seq: 0 });
-    const chosen = prefs().assistantShortcut != null;
-    const say = (text, refused = false) =>
-        setStatus((last) => ({ text, refused, seq: last.seq + 1 }));
-
-    const stop = (text = "Shortcut unchanged.") => {
-        if (recording) {
-            setRecording(false);
-            say(text);
-        }
-    };
-
-    const onKeyDown = (event) => {
-        if (event.isComposing) {
-            return;
-        }
-
-        // Esc held down: its repeats after the first cancelled must not close App settings too.
-        if (!recording) {
-            if (event.key === "Escape" && event.repeat) {
-                event.preventDefault();
-            }
-
-            return;
-        }
-
-        // Tab and Shift+Tab move on, as everywhere: leaving the field cancels.
-        if (event.code === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) {
-            return;
-        }
-
-        // Ahead of the app's own shortcuts, the sheet's Esc, and the browser's where it lets a page have them.
-        event.preventDefault();
-        const result = recordKey(event);
-
-        if (result.pending) {
-            return;
-        }
-
-        if (result.cancel) {
-            stop();
-
-            return;
-        }
-
-        if (result.reason) {
-            say(result.reason, true);
-
-            return;
-        }
-
-        setPrefs({ assistantShortcut: result.shortcut });
-        setRecording(false);
-        say(`Shortcut set to ${shortcutText(result.shortcut)}.`);
-    };
-
-    return html`<div class="setting-row shortcut-setting">
-        <div class="setting-text">
-            <span>Shortcut</span>
-            <span
-                class=${`shortcut-status${status.refused ? " refused" : ""}`}
-                role="status"
-                aria-live="polite"
-            >
-                ${status.text || (keyboardLikely() ? "" : "For a hardware keyboard.")}${
-                    status.seq % 2 === 0 ? "" : "\u00a0"
-                }
-            </span>
-        </div>
-        <div class="shortcut-actions">
-            <button
-                type="button"
-                class=${`button small shortcut-field${recording ? " recording" : ""}`}
-                aria-label=${recording ? "Shortcut: press the new keys" : `Shortcut: ${shortcutText()}`}
-                aria-pressed=${recording}
-                data-recording=${recording}
-                disabled=${disabled}
-                onClick=${(event) => {
-                    if (recording) {
-                        stop();
-
-                        return;
-                    }
-
-                    // Safari leaves a clicked button unfocused, and the keys go to what has focus.
-                    event.currentTarget.focus();
-                    setRecording(true);
-                    say(
-                        keyboardLikely()
-                            ? "Press the new keys. Esc cancels."
-                            : "Press the new keys on a keyboard. Tap again to cancel.",
-                    );
-                }}
-                onKeyDown=${onKeyDown}
-                onBlur=${() => stop()}
-            >
-                ${recording ? "Press keys…" : shortcutKeys().map((key) => html`<kbd>${key}</kbd>`)}
-            </button>
-            <button
-                type="button"
-                class="button small ghost"
-                aria-label="Reset shortcut"
-                disabled=${disabled || !chosen}
-                onClick=${() => {
-                    setPrefs({ assistantShortcut: null });
-                    setRecording(false);
-                    say(`Shortcut reset to ${shortcutText()}.`);
-                }}
-            >
-                Reset
-            </button>
-        </div>
-    </div>`;
 }
 
 function settings() {
     const { me, server } = store.state;
     const embedder = hostMenu();
     const owner = me?.role === "owner";
-    const p = prefs();
-    const speech = speechProvider();
-    const hasSpeech = speechAvailable();
 
     return [
         menuGroup("Preferences", [
@@ -934,60 +695,7 @@ function settings() {
                 ),
             collab() && item("Notifications", () => openSheet({ type: "notifications" })),
         ]),
-        pipAvailable() &&
-            menuGroup("Assistant mode", [
-                html`<div class="sheet-list">
-                    <div class="setting-row">
-                        <div class="setting-text">
-                            <span>Assistant mode</span>
-                            <span>${assistantHelp(p.assistantMode !== false)}</span>
-                        </div>
-                        <${Switch}
-                            on=${p.assistantMode !== false}
-                            label="Assistant mode"
-                            onChange=${() => setPrefs({ assistantMode: p.assistantMode === false })}
-                        />
-                    </div>
-                    <div class="setting-row">
-                        <div class="setting-text">
-                            <span>Set up</span>
-                            <span>${assistantSetupHelp()}</span>
-                        </div>
-                        <button
-                            type="button"
-                            class="button small"
-                            onClick=${() => openSheet({ type: "models", focus: "assistant" })}
-                        >
-                            ${moduleDictationAvailable() ? "Manage…" : "Set up…"}
-                        </button>
-                    </div>
-                    <${ShortcutSetting} disabled=${p.assistantMode === false} />
-                    <div class="setting-row">
-                        <div class="setting-text">
-                            <span>Spoken replies</span>
-                            <span>
-                                ${
-                                    hasSpeech
-                                        ? `Using ${speech.label}`
-                                        : "Unavailable: no speech extension is active"
-                                }
-                            </span>
-                        </div>
-                        <${Switch}
-                            on=${hasSpeech && p.assistantSpeak === true}
-                            disabled=${!hasSpeech || p.assistantMode === false}
-                            label="Spoken replies"
-                            onChange=${() => {
-                                if (!p.assistantSpeak) {
-                                    unlockSpeech();
-                                }
-
-                                setPrefs({ assistantSpeak: !p.assistantSpeak });
-                            }}
-                        />
-                    </div>
-                </div>`,
-            ]),
+        settingsRows("app", appPreferences, plainAppPreferences),
         menuGroup("Administration", [
             collab()
                 ? item(
@@ -1034,10 +742,9 @@ function settings() {
 function extensionGroup() {
     return menuGroup("Application", [
         item("Extensions", () => openSheet({ type: "extensions" }), extensionsHint()),
-        triggersOn() &&
-            store.state.me?.role !== "viewer" &&
-            item("Webhooks and watches", () => openSheet({ type: "hooks" })),
-        extensionMenuItems().map((each) => item(each.label, each.run, each.hint)),
+        extensionMenuItems()
+            .filter(({ first }) => !first)
+            .map(moduleItem),
     ]);
 }
 
@@ -1058,7 +765,7 @@ export function MenuSheet({ section = "menu", places = true }) {
             break;
         case "context":
             eyebrow = TITLES.commands;
-            body = html`<${ContextPage} />`;
+            body = contextGroups();
             break;
         case "settings":
             eyebrow = "Pi Pocket";

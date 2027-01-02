@@ -5,8 +5,8 @@ This page collects, for authors, what [SECURITY.md](../../../SECURITY.md) and th
 ## Who is who
 
 - **The owner** runs Pi Pocket. The server runs as the owner's user on the machine.
-- **Guests** are people whom the owner invited with the role guest. A guest can steer, in every session or only in the sessions of the invite.
-- **Viewers** are people whom the owner invited with the role viewer. A viewer reads, reacts, and chats, in every session or only in the sessions of the invite. A viewer cannot make Pi do anything.
+- **Guests** are people whom the owner invited with the role guest. A guest can steer in sessions where they have permission.
+- **Viewers** are people whom the owner invited with the role viewer. A viewer reads, reacts, and chats in sessions they can see. A viewer cannot make Pi do anything.
 - **Pi** is the model. It does what people ask. It can also do what text from outside asks, if that text gets into its context (prompt injection).
 - **Other modules** run in the same server, with the same rights as yours.
 
@@ -18,7 +18,7 @@ Anyone who can steer a session can make Pi call every tool that is on there. Tha
 
 Sources: SECURITY.md, "Drop-in extensions"; [Drop-in or built-in](../../extensions.md#drop-in-or-built-in).
 
-A module's server part runs inside the server. It can read `config.json` (with the owner's token), every session, Pi's sign-ins, and every file that the owner's user can read. It can start processes and open network connections. There is no sandbox. A drop-in starts off, and only the owner turns it on.
+A module's server part runs inside the server. It can read `config.json` (with the owner's token), every session, Pi's sign-ins, and every file that the owner's user can read. It can start processes and open network connections. There is no sandbox. A drop-in starts off, and only the owner turns it on: in Extensions, or with a tap in the conversation when Pi made it for them (`apply_customization`). That tap counts only from the app's own question, for this one drop-in, and for its files as they were when Pi asked. A drop-in that is on loads each save with no question.
 
 - **S1.1. Do only what the description says.**\
   _Reason:_ the description is how the owner decides to trust the module.
@@ -46,13 +46,13 @@ A browser module runs in the app's own page, in the tab of each person whom its 
 
 Sources: [Routes](../routes.md); architecture.md, "A request".
 
-| `access`            | Who                                                 |
-| ------------------- | --------------------------------------------------- |
-| `"owner"` (default) | The owner                                           |
-| `"steer"`           | The owner, and guests who can steer every session   |
-| `"view"`            | The owner, guests, and viewers who see all sessions |
+| `access`            | Who                                                     |
+| ------------------- | ------------------------------------------------------- |
+| `"owner"` (default) | The owner                                               |
+| `"steer"`           | The owner and full-account guests                       |
+| `"view"`            | The owner, full-account guests and full-account viewers |
 
-People who were invited to one session never reach a module's routes or its browser module. A module's public pages (`web.publicPage`, since 0.22.0) are the exception: anyone with one of its links reaches them, with no sign-in, and the token is the whole of the access ([Public pages](../public-pages.md)). Each route has its own `access`. To a person whom its `access` does not let in, a route is not there (404). Every call needs the `X-Pocket` header, a GET too, so a link or a form on another site cannot call a route.
+Session sharing can restrict which sessions a full account can see or steer. Route access alone does not grant access to any session. Session-only invitees cannot use extension routes or load your browser module. They can load selected built-in screens, but not their extension routes. A module's public pages (`web.publicPage`, since 0.22.0) are the exception: anyone with one of its links reaches them, with no sign-in, and the token is the whole of the access ([Public pages](../public-pages.md)). Each route has its own `access`. To a person whom its `access` does not let in, a route is not there (404). Every call needs the `X-Pocket` header, a GET too, so a link or a form on another site cannot call a route.
 
 - **S3.1. Give `"owner"` or `"steer"` to a route that changes something.** `access` applies to every method. A POST route with `"view"` lets viewers change something, but viewers must not make anything happen.\
   _Reason:_ a viewer must not be able to act.
@@ -119,7 +119,7 @@ Know where each output goes:
 | `web.error(status, message)`                     | Everyone who may use the route                                                |
 | Any other error that a route or command throws   | The owner (others see only that it failed); the server log has all of it      |
 | `web.send(event, data)`                          | Everyone whom the browser module is for, or only the person `to` names        |
-| `host.notice(level, message)`                    | Everyone who sees all sessions; with a session's ID, the tabs of that session |
+| `host.notice(level, message)`                    | Full accounts (owner only if sharing is restricted); session ID: session tabs |
 | Files in the browser module's folder             | Everyone whom the browser module is for                                       |
 | Documents                                        | Every module, and Pi through its shell                                        |
 | `host.ask`'s values (since 0.22.0)               | The module that asked, alone                                                  |

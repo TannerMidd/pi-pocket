@@ -8,7 +8,7 @@
 // (a pick, a text edit, the tweaks manifest, a deck's slides). The page's own script cannot send those four: they come
 // from the inspector (`src/server/http/artifact-inspect.ts`) down the line, and the app checks their shape and length
 // (`checkPageMessage`) before it hands them on as data.
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, canSteer, insertIntoComposer, notify, store } from "./store.js";
 
 /** The most a follow-up's text and its selection (as JSON) may take, and how often a frame may send one. */
@@ -64,26 +64,40 @@ export function followUpProblem(data) {
     return null;
 }
 
-/** How many pages each frame has loaded: only a frame that has not loaded one yet may still say hello. */
-const loads = new WeakMap();
-
-// Loads do not bubble, but they pass through the document on their way down to each frame.
-addEventListener(
-    "load",
-    (event) => {
-        if (event.target instanceof HTMLIFrameElement) {
-            loads.set(event.target, (loads.get(event.target) ?? 0) + 1);
-        }
-    },
-    true,
-);
-
+/** Sourced frames that have finished their first `load` at the document: closes pre-ready queuing. */
+const loaded = new WeakSet();
+/** Single-use server-embedded bootstrap secret expected from a first-party bridged frame: `frame -> secret`. */
+const bindings = new WeakMap();
 /** The pages using the bridge now: `{ ref, handle(frame, data), ready(frame) }`. */
 const hooks = new Set();
 /** The line to each frame's first page: a `MessagePort` that page gave us when it started. */
 const ports = new WeakMap();
 /** What the app said to a frame before its page opened the line: the newest of each kind, sent once it does. */
 const waiting = new WeakMap();
+
+/** Whether a frame has a real source yet, as opposed to an empty initial placeholder before `src` or `srcdoc`. */
+const hasSource = (frame) =>
+    frame.hasAttribute("srcdoc") || Boolean(frame.getAttribute("src")?.trim());
+
+// Loads do not bubble, and stop at `document` (never reaching `window`), so listen in capture on `document`.
+if (typeof document !== "undefined") {
+    document.addEventListener(
+        "load",
+        (event) => {
+            const frame = event.target;
+
+            if (frame instanceof HTMLIFrameElement && hasSource(frame)) {
+                loaded.add(frame);
+
+                // Drop any queued pre-ready messages once an unbound frame loads without opening a line.
+                if (!ports.has(frame) && !bindings.has(frame)) {
+                    waiting.delete(frame);
+                }
+            }
+        },
+        true,
+    );
+}
 
 const hookOf = (frame) => [...hooks].find((hook) => hook.ref.current === frame);
 
@@ -431,7 +445,7 @@ export function sendToFrame(frame, message, { wait = true } = {}) {
         return true;
     }
 
-    if (!wait || (loads.get(frame) ?? 0) > 0) {
+    if (!wait || loaded.has(frame)) {
         return false;
     }
 
@@ -444,40 +458,48 @@ export function sendToFrame(frame, message, { wait = true } = {}) {
 // one end of a channel. That channel is the only way in: a page the frame goes on to gets no line, so it is not heard,
 // and an answer goes down the line, so it reaches no page but the first. Only a frame that is still on its first load
 // and has no line yet is heard, and only while a page of the app uses the bridge for it.
-addEventListener("message", (event) => {
-    const hook = [...hooks].find((each) => each.ref.current?.contentWindow === event.source);
-    const frame = hook?.ref.current;
+if (typeof addEventListener === "function") {
+    addEventListener("message", (event) => {
+        const hook = [...hooks].find((each) => each.ref.current?.contentWindow === event.source);
+        const frame = hook?.ref.current;
+        const expected = frame && bindings.get(frame);
+        const bound =
+            expected !== undefined &&
+            typeof event.data?.bind === "string" &&
+            event.data.bind === expected;
 
-    if (
-        !frame ||
-        event.data?.type !== "pocket-bridge" ||
-        event.ports.length !== 1 ||
-        ports.has(frame) ||
-        (loads.get(frame) ?? 0) > 0
-    ) {
-        return;
-    }
-
-    const [port] = event.ports;
-
-    ports.set(frame, port);
-
-    port.onmessage = (message) => {
-        const data = message.data;
-
-        if (typeof data === "object" && data) {
-            hookOf(frame)?.handle(frame, data);
+        if (
+            !frame ||
+            event.data?.type !== "pocket-bridge" ||
+            event.ports.length !== 1 ||
+            ports.has(frame) ||
+            (expected !== undefined ? !bound : loaded.has(frame))
+        ) {
+            return;
         }
-    };
 
-    // What was said before the line opened goes first; then the workspace may say the rest.
-    for (const held of waiting.get(frame)?.values() ?? []) {
-        port.postMessage(held);
-    }
+        const [port] = event.ports;
 
-    waiting.delete(frame);
-    hook.ready(frame);
-});
+        bindings.delete(frame);
+        ports.set(frame, port);
+
+        port.onmessage = (message) => {
+            const data = message.data;
+
+            if (typeof data === "object" && data) {
+                hookOf(frame)?.handle(frame, data);
+            }
+        };
+
+        // What was said before the line opened goes first; then the workspace may say the rest.
+        for (const held of waiting.get(frame)?.values() ?? []) {
+            port.postMessage(held);
+        }
+
+        waiting.delete(frame);
+        hook.ready(frame);
+    });
+}
 
 /** How many messages from one page the app hears in a second: the inspector sends when a person acts, so this is plenty. */
 const RATE = 60;
@@ -682,6 +704,95 @@ export function useArtifactBridge(ref, settings) {
     }, [artifact, source, enabled]);
 
     return control.current.api;
+}
+
+/**
+ * Internal pre-mount handoff for first-party bridged frames: asks the existing `/a/...` route for an ephemeral
+ * non-authorizing lookup handle (`_pb`) and its single-use server-embedded binding secret. Falls back to `src`
+ * unchanged if the server does not return a binding (e.g. mixed-version rollout or non-HTML page).
+ */
+export async function prepareBoundSource(src, { signal } = {}) {
+    try {
+        const response = await fetch(src, {
+            headers: { "x-pocket": "1", "x-pocket-bridge": "bind" },
+            credentials: "same-origin",
+            cache: "no-store",
+            signal,
+        });
+
+        if (response.ok && response.headers.get("content-type")?.includes("application/json")) {
+            const data = await response.json();
+
+            if (typeof data?.handle === "string" && typeof data?.binding === "string") {
+                const url = new URL(src, location.origin);
+
+                url.searchParams.set("_pb", data.handle);
+
+                return { src: `${url.pathname}${url.search}${url.hash}`, binding: data.binding };
+            }
+        }
+    } catch (error) {
+        if (error?.name === "AbortError") {
+            throw error;
+        }
+    }
+
+    return { src, binding: null };
+}
+
+/** Internal helper: register a single-use binding secret on `frame` before assigning its private bound `src`. */
+export function bindFrame(frame, binding) {
+    if (frame && typeof binding === "string" && binding !== "") {
+        bindings.set(frame, binding);
+    }
+}
+
+/**
+ * Internal mount helper for first-party bridged iframes (`viewers.js`, `artifact-frame.js`, `run-frame.js`): mints a
+ * single-use binding before mounting the `<iframe>` so canonical URLs stay clean and Chromium OOPIF load-before-hello
+ * ordering never drops the first-page handshake. Returns `null` while preparing, or `src` directly when `!enabled`.
+ */
+export function useBoundFrame(ref, src, { enabled = true, reset = 0 } = {}) {
+    const [bound, setBound] = useState(null);
+
+    useLayoutEffect(() => {
+        if (!enabled || !src) {
+            setBound(null);
+
+            return undefined;
+        }
+
+        const controller = new AbortController();
+
+        setBound(null);
+
+        prepareBoundSource(src, { signal: controller.signal })
+            .then((result) => {
+                if (!controller.signal.aborted) {
+                    setBound({
+                        forSrc: src,
+                        forReset: reset,
+                        src: result.src,
+                        binding: result.binding,
+                    });
+                }
+            })
+            .catch(() => {});
+
+        return () => controller.abort();
+    }, [src, enabled, reset]);
+
+    useLayoutEffect(() => {
+        if (ref.current && bound?.forSrc === src && bound.forReset === reset && bound.binding) {
+            bindings.set(ref.current, bound.binding);
+        }
+    }, [bound, src, reset]);
+
+    if (!enabled) {
+        return src;
+    }
+
+    return bound?.forSrc === src && bound.forReset === reset ? bound.src : null;
 }
 
 const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);

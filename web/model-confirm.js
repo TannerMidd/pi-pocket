@@ -1,6 +1,8 @@
 import { useId, useLayoutEffect, useRef } from "preact/hooks";
+import { control, decisionProps } from "./control-view.js";
+import { ResetReview, reviewProps } from "./review.js";
 import { useBack } from "./back.js";
-import { focusLost, html, usePresence } from "./ui.js";
+import { focusLost, html, Icon, usePresence } from "./ui.js";
 
 export function Confirm({ open = true, text, title, yes, onYes, onNo }) {
     const ref = useRef(null);
@@ -65,6 +67,44 @@ export function Confirm({ open = true, text, title, yes, onYes, onNo }) {
         return null;
     }
 
+    const fields = {
+        Title: html`<strong>${shown.title}</strong>`,
+        Reason: html`<span id=${description}>${shown.text}</span>`,
+        Cancel: html`<button
+            type="button"
+            class="button small"
+            ref=${ref}
+            disabled=${leaving}
+            onClick=${onNo}
+        >
+            Keep it
+        </button>`,
+        Confirm: html`<button
+            type="button"
+            class="button small danger"
+            disabled=${leaving}
+            onClick=${async () => {
+                if (pending.current || leaving) {
+                    return;
+                }
+
+                pending.current = true;
+
+                try {
+                    await onYes();
+                } finally {
+                    pending.current = false;
+                }
+            }}
+        >
+            ${shown.yes}
+        </button>`,
+    };
+    const custom = control("confirm", fields, {
+        busy: leaving,
+        optional: { Shield: html`<${Icon} name="shield" size=${14} />` },
+    });
+
     return html`<div
         ref=${wrapRef}
         class=${`inline-collapse models-confirm-wrap ${leaving ? "leaving" : ""}`}
@@ -75,6 +115,8 @@ export function Confirm({ open = true, text, title, yes, onYes, onNo }) {
         <div class="inline-collapse-clip">
             <div
                 class="models-confirm"
+                ...${reviewProps("destructive")}
+                ...${decisionProps(custom, "confirm", "running")}
                 role="alertdialog"
                 aria-label=${shown.title}
                 aria-describedby=${description}
@@ -90,39 +132,15 @@ export function Confirm({ open = true, text, title, yes, onYes, onNo }) {
                     }
                 }}
             >
-                <strong>${shown.title}</strong>
-                <span id=${description}>${shown.text}</span>
-                <div class="models-confirm-actions">
-                    <button
-                        type="button"
-                        class="button small"
-                        ref=${ref}
-                        disabled=${leaving}
-                        onClick=${onNo}
-                    >
-                        Keep it
-                    </button>
-                    <button
-                        type="button"
-                        class="button small danger"
-                        disabled=${leaving}
-                        onClick=${async () => {
-                            if (pending.current || leaving) {
-                                return;
-                            }
-
-                            pending.current = true;
-
-                            try {
-                                await onYes();
-                            } finally {
-                                pending.current = false;
-                            }
-                        }}
-                    >
-                        ${shown.yes}
-                    </button>
-                </div>
+                ${!custom && [fields.Title, fields.Reason]}
+                ${custom?.reset}
+                <${ResetReview} flow="destructive" />
+                ${
+                    custom?.body ??
+                    html`<div class="models-confirm-actions">
+                    ${fields.Cancel}${fields.Confirm}
+                </div>`
+                }
             </div>
         </div>
     </div>`;

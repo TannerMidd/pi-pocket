@@ -17,6 +17,7 @@ if (typeof host.on !== "function" || typeof web.provide !== "function") {
 | `session.created`  | A session is made: by a person, a fork, a linked start, or a resend.                 |
 | `session.renamed`  | A session gets a new title.                                                          |
 | `session.archived` | A session is archived, or brought back.                                              |
+| `session.accepted` | A lead accepted the finished work of a session that it started (since 1.0.0).        |
 | `session.removed`  | The owner removed an archived session from the app (since 0.30.0).                   |
 | `message.sent`     | A person sends Pi a message, a steer or a queued one too.                            |
 | `run.started`      | Pi starts to work in a session or a subagent.                                        |
@@ -52,14 +53,37 @@ web.provide({
 type Machines = { list(): { id: string; name: string }[]; sshArguments(id: string): string[] };
 
 const machines = () => {
-    const service = web.use("machines") as Partial<Machines> | undefined;
+    const service = web.use<Machines>("machines");
 
-    return typeof service?.list === "function" ? (service as Machines) : undefined;
+    return typeof service?.list === "function" ? service : undefined;
 };
 
 web.route("GET", "machines", () => machines()?.list() ?? []);
 web.onService("machines", () => web.send("machines-changed"));
 ```
+
+For independent publishers, keep the type in one place. The table publisher exports a type-only `./contract` file and uses `web.provide({ counts } satisfies Table)`. A chart author adds that package as a development dependency:
+
+```ts
+import type { Table } from "@orchard/table/contract";
+
+web.conversationRoute(
+    "GET",
+    "chart/:id",
+    async (request) => {
+        const table = web.use<Table>("fruit-table");
+
+        if (typeof table?.counts !== "function") {
+            throw web.error(409, "Turn on the fruit table to see this chart.");
+        }
+
+        return table.counts(request);
+    },
+    { conversation: "id", access: "view" },
+);
+```
+
+TypeScript checks the chart against the table's declaration. Removing `counts` breaks that check. The type import vanishes before execution. As with `pocket.use<T>` in the browser, `T` says what you expect, not what is running. The [table](npm/table/fruit-table.ts) declares `services: "read"` and passes the original request to `fruit.read`, without naming any consumer. The host checks the caller, session and [row grants](records.md#share-individual-rows) before the table counts. No access passes with a name, a contract or a type.
 
 - **A module provides one service**, while it loads. `web.use(name)` gives it by the module's name, while that module is on.
 - **Ask for it each time.** A reload of the other module replaces its service, and turning it off removes it. Do not keep what `use` gave you in a variable for later.
@@ -105,8 +129,68 @@ web.onSettings(() => restartTimer(every()));
 - **Types:** `boolean`, `text`, `number` (with `min` and `max`), and `choice`. Each has a `label`, a `description` if you want one, and a `default`.
 - **Secrets:** a `text` setting with `secret: true` never leaves the server. The sheet shows only that it is set, and the owner can replace or clear it. Read it on the server with `web.setting`. It is kept in `config.json`, which the server keeps private (mode 0600), with the owner's token.
 - **Only the owner changes settings.** Read them with `web.setting(name)` when you need them, and hear changes with `web.onSettings`.
-- **In the browser:** `pocket.settings()` gives the values to the people whose tabs load the module, without secrets, and `pocket.onSettings(run)` hears changes.
+- **In the browser:** `pocket.settings()` gives the values to the people whose tabs load the module, without secrets, and `pocket.onSettings(run)` hears changes. To keep them to fewer people than load the browser module, give an audience: `web.settings(fields, { access: "owner" })` (since 1.0.0). It never opens them to more. For anyone else `pocket.settings()` rejects, and `pocket.onSettings` hears nothing.
 - **Versions:** when a new version of the module drops a setting, its value goes at the next save. A value that no longer fits a changed field gives the default until the owner sets it again.
+
+## Personal preferences
+
+Use `web.preferences` for choices each person makes, such as how many recent items to show. Use `web.settings` for a value the owner sets for everyone. A module can declare both. Personal preferences are experimental since 1.0.0.
+
+```typescript
+// In the module's default export. Declare the fields once, not in a route.
+web.client("recent.js", { access: "view" });
+web.preferences?.([
+    { name: "count", type: "number", label: "Recent items", min: 1, max: 20, default: 5 },
+    { name: "compact", type: "boolean", label: "Compact rows", default: false },
+]);
+```
+
+That is the whole form. Open **Appearance → Layout → Your extension preferences** and select the module. Or select it in **Extensions → Installed → Your preferences**. Choose **Save preferences** to update all your devices. To follow the module's default again, reset the field and save. This does not change another person's choices.
+
+In the browser module, read once when your component opens and again on each change. The event carries no values. Listen before the first read, and ignore answers that arrive out of order:
+
+```javascript
+function useRecent(pocket) {
+    const [values, setValues] = pocket.useState({ count: 5, compact: false });
+
+    pocket.useEffect(() => {
+        if (!pocket.preferences) {
+            return; // Older browser: use the defaults.
+        }
+
+        let revision = 0;
+        const refresh = async () => {
+            const request = ++revision;
+
+            try {
+                const next = await pocket.preferences();
+
+                if (request === revision) {
+                    setValues(next.values);
+                }
+            } catch {
+                // An older server or a dropped connection: keep what is on screen.
+            }
+        };
+        const stop = pocket.onPreferences(refresh);
+
+        void refresh();
+
+        return () => {
+            revision++;
+            stop();
+        };
+    }, [pocket]);
+
+    return values;
+}
+```
+
+A control of your own can save just what changed: `await pocket.preferences({ compact: true })`. Send `{ compact: null }` to reset. The answer, like a read, has `fields`, `values` (the effective values, or `null` where there is no default or choice yet), and `set` (names with a saved choice). A bad field rejects the whole change.
+
+- **Who:** the browser module's [access](reference/web.md#webaccess) applies. With `view`, a viewer who sees all sessions can save their own preferences. This grants no rights to act in a session. There is no person ID to supply.
+- **What:** the same [fields](reference/web.md#settingfield) and [limits](reference/limits.md#events-services-and-settings) as owner settings, except **no secrets**. Never ask for a password or token here. These values go to the browser and are kept on the server.
+- **When:** changing a preference never calls `web.onSettings` or changes `web.setting`. While the module is off, its form is gone and the choices stay. As for owner settings, only values that still fit apply.
 
 ## Who can use what
 

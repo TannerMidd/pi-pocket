@@ -1,6 +1,6 @@
 # Changing how Pi works, without code
 
-A new Pi Pocket starts with its features off, except the look for updates. The walkthrough of the first start turns on those you want, and Menu → **Set up features** opens it again; Tools → **Extensions** has each one ([features](features.md)). So tools and commands on this page that belong to a feature, such as PiP, work once it is on.
+A new Pi Pocket starts with its own screens, update checks and [changing the app with Pi](extensions/customize.md) on. The owner can turn off even the modules that draw Home, Navigation, the top bar and Files. The walkthrough of the first start turns on those you want, and Menu → **Set up features** opens it again; Tools → **Extensions** has each one ([features](features.md)). So tools and commands on this page that belong to a feature, such as PiP, work once it is on.
 
 Most changes that people ask for need no code: "always use pnpm", "review the way we do it here", "never touch the migrations". Pi Pocket reads the same files as Pi, except Pi's extensions ([below](#pis-extensions-and-packages)). So what you write for Pi works here too, and the other way round. Pi's own documentation tells all about each file; the system prompt gives its path.
 
@@ -158,5 +158,7 @@ See [features.md](features.md) for each of them.
 Pi Pocket reads Pi's sign-ins, models, settings, skills, prompt templates, and AGENTS.md files, but not Pi's extensions. It does not load `~/.pi/agent/extensions/`, the `extensions` setting, or the packages of the `packages` setting in Pi's `settings.json`. Pi Pocket runs on Pi Durable, and its extensions are of another kind ([extensions.md](extensions.md)). For something that a Pi package gives, look in Menu → Extensions: in **Installed** for built-ins, or **Discover** for gallery entries.
 
 ## When this is not enough
+
+To change the app itself (its layout, its session list, its home), ask Pi for what you want, and see it change in front of you: [Changing the app with Pi](extensions/customize.md).
 
 To give Pi a new tool, add a rule to its prompt that depends on the session's state, or check its tool calls, write an extension: [extensions.md](extensions.md). An extension can also add a page, a rail button, or a route to the app ([Adding to the app](extensions/app.md)).

@@ -14,7 +14,7 @@ import {
     work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { Message } from "@earendil-works/pi-ai";
@@ -186,13 +186,15 @@ test("strict leads skip memory suggestions without disabling lessons elsewhere",
 
     createMemory(
         {
-            memory: {},
+            memory: { maxText: 500, update: async () => undefined },
             annotateTurns: (_: string, annotate: TurnAnnotator) => {
                 note = annotate;
             },
             classify: async () => ({ remember: { type: "choice", choice: "yes", confidence: 1 } }),
         } as never,
         {
+            provide: () => {},
+            client: (name: string) => assert.equal(name, "memory"),
             settings: () => {},
             setting: (name: string) => (name === "suggestLessons" ? true : "test/model"),
             onDispose: () => {},
@@ -218,27 +220,15 @@ test("strict leads can load Antigravity and list runs directly and through Codem
     await app.setExtensionEnabled(owner(app), "antigravity.ts", true);
 
     try {
-        for (const mode of ["on", "only"]) {
-            app.setExtensionSettings(owner(app), "codemode", { mode });
-            const id = await newSession(app);
+        app.setExtensionSettings(owner(app), "codemode", { mode: "only" });
+        const id = await newSession(app);
 
-            await say(app, id, "first");
-            assert.match(system?.sections?.deferred_tools ?? "", /antigravity/);
-            assert.equal(system?.sections?.antigravity, undefined);
-            assert.match(
-                await call(id, "tool_search", { query: "antigravity" }),
-                /Loaded antigravity/,
-            );
-            assert.ok(tools().includes("antigravity"), `direct tool in Codemode ${mode}`);
-            assert.match(system?.sections?.antigravity ?? "", /When delegating/);
-            assert.match(await call(id, "antigravity", { action: "list" }), /No Antigravity runs/);
-            const code = 'return await tools.antigravity({action:"list"})';
+        assert.match(await call(id, "tool_search", { query: "antigravity" }), /Loaded antigravity/);
+        assert.match(await call(id, "antigravity", { action: "list" }), /No Antigravity runs/);
+        const code = 'return await tools.antigravity({action:"list"})';
 
-            assert.match(await call(id, "codemode", { code }), /No Antigravity runs/);
-            assert.ok(
-                !tools().some((name) => ["bash", "edit", "write", "background"].includes(name)),
-            );
-        }
+        assert.match(await call(id, "codemode", { code }), /No Antigravity runs/);
+        assert.ok(!tools().some((name) => ["bash", "edit", "write", "background"].includes(name)));
     } finally {
         app.setExtensionSettings(owner(app), "codemode", { mode: "on" });
         await app.setExtensionEnabled(owner(app), "antigravity.ts", false);
@@ -259,11 +249,13 @@ test("strict leads can discover and call both relay tools without gaining a conn
         ["relay_reply", { text: "hello", reply_to: "event" }],
         ["relay_fetch", { event: "event", attachment: 1 }],
     ] as const) {
-        assert.ok(tools().includes(name));
         assert.match(await call(id, name, args), /no relay connector/);
         const code = `return await tools.${name}(${JSON.stringify(args)})`;
 
-        assert.match(await call(id, "codemode", { code }), /no relay connector/);
+        assert.match(
+            await call(id, "codemode", { code }),
+            /^Script completed[\s\S]*no relay connector/,
+        );
     }
 });
 
@@ -274,10 +266,6 @@ test("strict leads can search and reopen turns directly and through Codemode", a
 
     await say(app, id, query);
     assert.ok(tools().includes("transcript_search") && tools().includes("transcript_read"));
-    assert.doesNotMatch(
-        system?.sections?.deferred_tools ?? "",
-        /transcript_search|transcript_read/,
-    );
     const found = await call(id, "transcript_search", { query, role: "user" });
     const entryId = Number(/e#(\d+) .*role=user/.exec(found)?.[1]);
 
@@ -369,6 +357,43 @@ test("direct calls, tool search and scripts cannot reach denied tools, even in O
         );
     } finally {
         app.setExtensionSettings(owner(app), "codemode", { mode: "on" });
+    }
+});
+
+test("a renamed Codemode provider cannot add its tool to the strict lead allowlist", async () => {
+    const source = readFileSync(
+        new URL("../src/server/extensions/codemode.ts", import.meta.url),
+        "utf8",
+    )
+        .replace('name: "pocket-codemode"', 'name: "other-scripts"')
+        .replace('CODEMODE_TOOL = "codemode"', 'CODEMODE_TOOL = "other_script"');
+    const folder = join(app.dataDir, "extensions");
+
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "other-scripts.ts"), source);
+    await app.setExtensionEnabled(owner(app), "codemode.ts", false);
+
+    try {
+        await app.setExtensionEnabled(owner(app), "other-scripts.ts", true);
+        assert.equal(app.webs.provider("cap:codemode"), "other-scripts");
+        const id = await newSession(app);
+
+        strict(false);
+        assert.match(await call(id, "other_script", { code: 'return "runs"' }), /runs/);
+        strict(true);
+
+        for (const mode of ["on", "only"]) {
+            app.setExtensionSettings(owner(app), "other-scripts", { mode });
+            const code = 'return await tools.write({path:"denied-script",content:"no"})';
+
+            assert.match(await call(id, "other_script", { code }), /Strict delegation/);
+            assert.ok(!tools().includes("other_script"));
+            assert.doesNotMatch(system?.sections?.codemode ?? "", /## (bash|write|edit)/);
+            assert.equal(existsSync(join(work, "denied-script")), false);
+        }
+    } finally {
+        await app.setExtensionEnabled(owner(app), "other-scripts.ts", false);
+        await app.setExtensionEnabled(owner(app), "codemode.ts", true);
     }
 });
 

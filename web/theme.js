@@ -4,8 +4,10 @@
 // `pocket.themeCache`, the theme's stylesheets included, so a reload never flashes another look.
 import { applyIcons, reportIconsAs } from "./app-icon.js";
 import { THEMES } from "./themes.js";
+import { activeLayout, editLayout, layoutScope, startLayouts } from "./layout-profiles.js";
 import { onSafeModeEnd, safeMode } from "./safe-mode.js";
 import { api, store } from "./store.js";
+import { hasTabPrefs, keepTabPrefs, settlePrefs, withTabPrefs } from "./tab-look.js";
 import { knownFromPage } from "./view-cache.js";
 import { LIST_OVER, WIDE } from "./wide.js";
 
@@ -117,10 +119,14 @@ const DEFAULTS = {
      * come, then show it whole. Off, the tab's copy of it shows at once and the updates slide in (`holdsFor` in view-cache.js).
      */
     waitForUpdates: false,
-    /** This browser's own layout of each slot (`slots.js`): `{ [slot]: { order: [ids], hidden: { [id]: boolean } } }`. */
+    /** This person's own layout of each slot (`slots.js`): `{ [slot]: { order: [ids], hidden: { [id]: boolean } } }`. */
     layout: {},
+    /** The shape of a workspace, never the sessions it shows. */
+    split: null,
     /** Shortcut ids pinned directly to the rail (`ext:<module>:<id>` or `core:<id>`), in pin order. */
     railPins: ["core:widgets"],
+    /** This person's own keys of actions (`keys.js`): `{ [action id]: "Alt+Shift+E" }`, or null for no key. */
+    keys: {},
     /** Assistant mode: hold its shortcut to talk to PiP in a dimmed voice overlay. On by default. */
     assistantMode: true,
     /**
@@ -231,6 +237,28 @@ const sidebarWidth = (p) => `${Math.min(556, Math.max(264, p.sidebarWidth))}px`;
 /** This browser's own choices: what it saved, over the defaults. */
 let own = { ...DEFAULTS, ...savedPrefs() };
 
+/**
+ * What each person who signs in here arranges for themselves, saved by their id (`own.personal`). What the browser saved
+ * before that counts for a person who arranged nothing since.
+ */
+const PERSONAL = ["layout", "railPins", "keys", "split"];
+
+/** Who is signed in: as the server says, or before it did, as the page it sent does. */
+const personOf = ({ me }) => (me === undefined ? knownFromPage()?.user.id : me?.id);
+
+function arrangedBy(personal, id) {
+    const mine = id !== undefined && Object.hasOwn(personal ?? {}, id) ? personal[id] : null;
+
+    return mine && typeof mine === "object" ? mine : {};
+}
+
+/** Personal themes use the existing cache, but only for the person who chose one. */
+function cachedTheme() {
+    const cached = readJson(CACHE, null);
+
+    return cached?.person === undefined || cached.person === personOf(store.state) ? cached : null;
+}
+
 /** Which of the theme (`look`) and the colors (`theme`) this browser's person chose; the rest follow the owner's default. */
 const CHOSEN = "pocket.themeChosen";
 const chosen = readJson(CHOSEN, null) ?? {
@@ -260,7 +288,7 @@ function tiled(state = store.state) {
     const { me } = state;
 
     if (!me) {
-        return unnamed?.tiling ?? readJson(CACHE, null)?.attrs?.tiling !== "off";
+        return unnamed?.tiling ?? cachedTheme()?.attrs?.tiling !== "off";
     }
 
     return own.tilingBy?.[me.id] ?? (!me.tilingOff && (own.tiling ?? true));
@@ -271,6 +299,15 @@ function tiled(state = store.state) {
  * that person's tiling.
  */
 function inForce() {
+    const profile = { ...activeLayout() };
+
+    delete profile.views;
+
+    return { ...withTabPrefs(sharedPrefs()), ...profile };
+}
+
+/** The same without what only this tab has: an app's look (`tab-look.js`), or a saved layout. */
+function sharedPrefs() {
     const fallback = ownerDefault();
 
     return {
@@ -281,6 +318,7 @@ function inForce() {
         // Colors nobody chose are the owner's default, or else the app's: what this browser saved before it chose none
         // (the desktop's colors, once the default) does not stand.
         ...(chosen.theme ? {} : { theme: fallback ? fallback.colors : DEFAULTS.theme }),
+        ...arrangedBy(own.personal, personOf(store.state)),
     };
 }
 
@@ -363,23 +401,78 @@ function morph(change) {
 
 /** The rail pins as another tab can have saved them since this one started. */
 function latestPins() {
-    const { railPins: saved } = readJson(KEY, {});
+    if (activeLayout()) {
+        return railPins();
+    }
 
-    return Array.isArray(saved) ? saved : railPins();
+    const saved = readJson(KEY, {});
+    const { railPins: pins = saved.railPins } = arrangedBy(saved.personal, personOf(store.state));
+
+    return Array.isArray(pins) ? (withTabPrefs({ railPins: pins }).railPins ?? pins) : railPins();
 }
 
-export function setPrefs(patch) {
+/** `tab`: what `patch` changes holds in this tab only (the look of an app, `tab-look.js`). */
+export function setPrefs(patch, { personalTheme = false, tab = false } = {}) {
     const moved = Object.keys(patch).some((key) => MORPHS.has(key) && patch[key] !== prefs()[key]);
 
-    if (moved && morph(() => setPrefs(patch))) {
+    const scope = layoutScope();
+
+    if (moved && morph(() => scope === layoutScope() && setPrefs(patch, { personalTheme, tab }))) {
         return;
     }
 
-    // Only a change of the pins writes them.
-    const { tiling, ...rest } = patch;
+    const given = editLayout(patch);
 
-    // The choices of tiling as saved now: another tab can have made one since this one started.
-    own = { ...own, tilingBy: readJson(KEY, {}).tilingBy, railPins: latestPins(), ...rest };
+    if (tab) {
+        keepTabPrefs(given, sharedPrefs());
+    }
+
+    if (tab || (activeLayout() && !Object.keys(given).length)) {
+        store.set({ appearance: inForce() });
+        apply();
+
+        return;
+    }
+
+    const { tiling, ...rest } = settlePrefs(given, sharedPrefs());
+    const id = personOf(store.state);
+    const arrangement = {};
+    const saved = readJson(KEY, {});
+    const { tilingBy, personal, railPins, layout } = saved;
+    const mine = arrangedBy(personal, id);
+    // A later tap on a setting Pi changed replaces the personal choice, not the browser default.
+    const fields = PERSONAL.concat(["look", "theme"].filter((key) => personalTheme || key in mine));
+
+    for (const key of fields) {
+        if (id !== undefined && key in rest) {
+            arrangement[key] = rest[key];
+            delete rest[key];
+        }
+    }
+
+    // Keep both the personal choices and the older browser defaults that another tab may have
+    // changed. Never promote this person's effective pins or layout to everyone else's defaults.
+    own = {
+        ...own,
+        ...(personalTheme ? saved : {}),
+        tilingBy,
+        personal,
+        railPins: Array.isArray(railPins) ? railPins : own.railPins,
+        layout: layout ?? own.layout,
+        ...rest,
+    };
+
+    if (Object.keys(arrangement).length > 0) {
+        const next = { ...mine, ...arrangement };
+
+        for (const key of ["look", "theme"]) {
+            if (next[key] === undefined) {
+                delete next[key];
+            }
+        }
+
+        own.personal = { ...personal, [id]: next };
+    }
 
     // Tiling is its person's, not the browser's (`tiled`): the `tiling` saved before stays as it was.
     if (tiling !== undefined) {
@@ -394,7 +487,7 @@ export function setPrefs(patch) {
 
     // Choosing the theme or the colors makes them this browser's own: the owner's default no longer moves them.
     for (const key of ["look", "theme"]) {
-        if (key in patch) {
+        if (key in rest) {
             chosen[key] = true;
             localStorage.setItem(CHOSEN, JSON.stringify(chosen));
         }
@@ -456,7 +549,7 @@ export function toggleList() {
     }
 }
 
-// ─── Pinned rail shortcuts (this browser) ────────────────────────────────────────
+// ─── Pinned rail shortcuts (this person's, in this browser) ──────────────────────────
 
 /** Shortcut ids pinned to the rail, in pin order. */
 export function railPins() {
@@ -476,6 +569,21 @@ export function toggleRailPin(id) {
 
     // What this tab shows decides which of the two the tap meant.
     setPrefs({ railPins: isRailPinned(id) ? others : [...others, id] });
+}
+
+/** Whether the rail has other pins than the app starts with. */
+export const railPinsChanged = () => railPins().join() !== DEFAULTS.railPins.join();
+
+export const resetRailPins = () => setPrefs({ railPins: DEFAULTS.railPins });
+
+// ─── Keys of actions (this person's, in this browser) ───────────────────────────────
+
+/** Change this person's keys with `change`, which gets them as another tab can have saved them since. */
+export function changeKeys(change) {
+    const saved = readJson(KEY, {});
+    const { keys = saved.keys } = arrangedBy(saved.personal, personOf(store.state));
+
+    setPrefs({ keys: change({ ...keys }) });
 }
 
 // ─── Palettes ───────────────────────────────────────────────────────────────────
@@ -633,12 +741,12 @@ function loadSheets(urls) {
             next.removeEventListener("error", real);
         };
 
-        const real = () => {
+        const real = (event) => {
             if (!settled) {
                 settled = true;
                 cleanup();
                 update();
-                resolve();
+                resolve(event.type === "load");
             } else if (late) {
                 late = false;
                 cleanup();
@@ -658,7 +766,7 @@ function loadSheets(urls) {
             settled = true;
             late = true;
             update();
-            resolve();
+            resolve(false);
         }, 4000);
 
         next.addEventListener("load", real);
@@ -667,6 +775,46 @@ function loadSheets(urls) {
     document.head.append(next);
 
     return sheetsLoaded;
+}
+
+const lookChoice = (id, folder) => ({ look: id, ...(folder?.colors ? { theme: id } : {}) });
+
+/** The owner's in-chat choice. Keep an unset choice unset on Undo so that it follows future defaults again. */
+export function choosePersonalTheme(folder) {
+    const { id } = folder;
+    const person = personOf(store.state);
+    const scope = layoutScope();
+    const saved = () => activeLayout() ?? arrangedBy(readJson(KEY, {}).personal, person);
+    const before = saved();
+    const patch = colorsOnly(folder) ? { theme: id } : lookChoice(id, folder);
+    const keys = Object.keys(patch).filter((key) => prefs()[key] !== patch[key]);
+
+    if (!keys.length) {
+        return null;
+    }
+
+    const select = (source, fields) =>
+        setPrefs(Object.fromEntries(fields.map((key) => [key, source[key]])), {
+            personalTheme: true,
+        });
+
+    select(patch, keys);
+
+    return {
+        loaded: sheetsLoaded,
+        undo() {
+            if (person !== personOf(store.state) || scope !== layoutScope()) {
+                return;
+            }
+
+            const now = saved();
+            const unchanged = keys.filter((key) => now[key] === patch[key]);
+
+            if (unchanged.length) {
+                select(before, unchanged);
+            }
+        },
+    };
 }
 
 /** Switch to the theme folder `id` (or "pocket"), with the reveal; a theme with colors of its own brings them too. */
@@ -683,7 +831,7 @@ export function chooseLook(id, event) {
     const look = store.state.themeList?.find((each) => each.id === id);
 
     transition(() => {
-        setPrefs({ look: id, ...(look?.colors ? { theme: id } : {}) });
+        setPrefs(lookChoice(id, look));
 
         return sheetsLoaded;
     }, at);
@@ -823,7 +971,7 @@ function paletteBackground() {
         return themeVars(palette)["--o-bg"];
     }
 
-    const cached = readJson(CACHE, null);
+    const cached = cachedTheme();
     const half = cached?.pair?.[lightQuery.matches ? "light" : "dark"];
 
     return half?.palette?.["--o-bg"] ?? cached?.palette?.["--o-bg"];
@@ -869,7 +1017,7 @@ function cacheIsOurs(cached) {
 
 /** Remember the color the page resolved to, so the next first paint starts with it. */
 function rememberColor(resolved) {
-    const cached = readJson(CACHE, null);
+    const cached = cachedTheme();
 
     if (!cached || typeof cached !== "object" || !cacheIsOurs(cached)) {
         return;
@@ -915,7 +1063,7 @@ document.addEventListener("pocket:theme", () => {
 export function apply() {
     const root = document.documentElement;
     const p = prefs();
-    const cached = readJson(CACHE, {});
+    const cached = cachedTheme() ?? {};
     // Colors of a theme folder before the server listed them: keep what index.html put on the page from the cache.
     const palette = paletteKnown(p.theme) ? paletteOf() : null;
     const systemMode = lightQuery.matches ? "light" : "dark";
@@ -1017,9 +1165,18 @@ export function apply() {
           ? undefined
           : cached.pair;
 
+    // Every tab starts from this copy: a look that only this tab has does not go in.
+    if (hasTabPrefs()) {
+        return;
+    }
+
+    const person = personOf(store.state);
+    const mine = arrangedBy(own.personal, person);
+
     localStorage.setItem(
         CACHE,
         JSON.stringify({
+            ...(activeLayout() || "look" in mine || "theme" in mine ? { person } : {}),
             palette: vars,
             vars: inline,
             attrs,
@@ -1062,7 +1219,12 @@ function transition(change, at) {
     root.classList.add("theme-vt");
     // A second change while one runs skips the first; only the newest one takes the class off when it ends.
     const mine = ++transitions;
+    const scope = layoutScope();
     const run = document.startViewTransition(async () => {
+        if (scope !== layoutScope()) {
+            return;
+        }
+
         await change();
         // The store renders in a microtask; let it finish before the new look is captured.
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1162,6 +1324,10 @@ export function startTheme() {
     }
 
     started = true;
+    startLayouts(() => {
+        store.set((state) => ({ appearance: inForce(), extensionsRev: state.extensionsRev + 1 }));
+        apply();
+    });
     reduceQuery.addEventListener?.("change", apply);
     lightQuery.addEventListener?.("change", apply);
     LIST_OVER.addEventListener("change", apply);

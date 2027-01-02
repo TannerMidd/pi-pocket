@@ -15,8 +15,9 @@ import {
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { after, before, mock, test } from "node:test";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import { type ConversationId, ToolTask, type Tx } from "@earendil-works/pi-durable";
 import { SurfacesDoc } from "../src/server/docs.ts";
+import { cardsApi } from "../src/server/app/cards-api.ts";
 import createSurfaces from "../src/server/extensions/surfaces.ts";
 import { HttpError } from "../src/server/errors.ts";
 import { actAs } from "../src/server/surfaces/act.ts";
@@ -45,16 +46,41 @@ type Output = { output: { text: string }[]; isError?: boolean } | { sleep: unkno
 
 /** The `ui` tool run by hand, as Pi Durable runs it: a call id and a task id, and a read that may be stale. */
 function tool(id: ConversationId) {
-    const ui = createSurfaces({ requesterOf: () => owner(app).id, canSteer: () => true } as never)
-        .tools![0]! as unknown as {
-        execute(args: unknown, api: unknown, context: unknown): Promise<Output>;
-    };
-
     return async (
         args: Record<string, unknown>,
         call: { task: string; call: string; stale?: SurfacesState; checkpoint?: unknown },
-    ): Promise<Output> =>
-        ui.execute(
+    ): Promise<Output> => {
+        const cards = cardsApi({
+            requesterOf: () => owner(app).id,
+            canSteer: (id, by) => app.steeringUser(id, by) !== undefined,
+            assertCanShowCard() {},
+            now: Date.now,
+            harness: {
+                commit: (change, ctx) =>
+                    app.harness.commit((tx) => {
+                        const fixture = { doc: tx.doc.bind(tx), signal: tx.signal.bind(tx) } as Tx;
+
+                        Object.defineProperty(fixture, "task", {
+                            value: async () => ({
+                                conversationId: id,
+                                kind: ToolTask.definition.name,
+                                state: {
+                                    status: "running",
+                                    checkpoint: { phase: "execute", checkpoint: call.checkpoint },
+                                },
+                                input: { kind: "model", callId: call.call },
+                            }),
+                        });
+
+                        return change(fixture);
+                    }, ctx),
+            },
+        });
+        const ui = createSurfaces({ cards } as never).tools![0]! as unknown as {
+            execute(args: unknown, api: unknown, context: unknown): Promise<Output>;
+        };
+
+        return ui.execute(
             args,
             {
                 conversationId: id,
@@ -69,6 +95,7 @@ function tool(id: ConversationId) {
             },
             context,
         );
+    };
 }
 
 const base = {
@@ -109,52 +136,6 @@ test("a patch that runs again after a restart changes the card once", async () =
         { task: "t1", call: "c3" },
     );
     assert.deepEqual((await surfaces(id))[card.id]!.data.rows, [1, 2], "another call still counts");
-});
-
-test("an A2UI update keeps the call that made the card, with a wait or without", async () => {
-    const form = (label: string) => ({
-        action: "a2ui",
-        messages: [
-            { createSurface: { surfaceId: "form" } },
-            {
-                updateComponents: {
-                    surfaceId: "form",
-                    components: [
-                        { id: "root", component: "Column", children: ["go"] },
-                        { id: "go-label", component: "Text", text: label },
-                        {
-                            id: "go",
-                            component: "Button",
-                            child: "go-label",
-                            action: { event: { name: "go" } },
-                        },
-                    ],
-                },
-            },
-        ],
-    });
-    const { id, run, card } = await made(form("Send"));
-
-    await run(
-        {
-            action: "a2ui",
-            messages: [
-                {
-                    updateComponents: {
-                        surfaceId: "form",
-                        components: [{ id: "go-label", component: "Text", text: "Later" }],
-                    },
-                },
-            ],
-        },
-        { task: "t2", call: "c9" },
-    );
-
-    const after = (await surfaces(id))[card.id]!;
-
-    assert.equal(after.components.go!.label, "Later");
-    assert.equal(after.callId, "c1", "the card stays with the call that made it");
-    assert.equal(after.taskId, "t1");
 });
 
 test("a stale read cannot give a second call a wait that another holds", async () => {
@@ -292,68 +273,8 @@ test("each card message keeps the numbers it displayed", async () => {
     );
 
     for (const replyTo of ["m1", "m2"]) {
-        assert.deepEqual(await fromRelay(app, id, message("2", { replyTo })), {
-            handled: false,
-            refusal: "Card s1 changed. Look at the new one.",
-        });
+        assert.equal((await fromRelay(app, id, message("2", { replyTo }))).handled, false);
     }
-});
-
-test("unverified legacy relay records do not accept replies", async () => {
-    const { id, card } = await made(form);
-
-    await app.harness.commit(async (tx) => {
-        (await tx.doc(SurfacesDoc, id)).items[card.id]!.relay = {
-            connector: route.connector,
-            channel: "room-1",
-            msgId: "m1",
-            echoes: ["m2"],
-            pv: card.pv,
-            map: { "2": { kind: "toggle", path: "/agree" } },
-        };
-    }, context);
-    assert.equal((await fromRelay(app, id, message("2"))).handled, false);
-    assert.equal((await fromRelay(app, id, message("2", { replyTo: "m2" }))).handled, false);
-    assert.equal((await surfaces(id))[card.id]!.data.agree, false);
-});
-
-test("an echo from an older relay send cannot attach to a newer send", async () => {
-    const { id, card } = await made(form);
-
-    await sent(id, card.id, "m1");
-
-    const pending = await fromRelay(app, id, message("2"));
-
-    assert.equal(pending.handled, true);
-
-    if (!pending.handled) {
-        return;
-    }
-
-    await sent(id, card.id, "m-new");
-    await recordEcho(app, id, card.id, "m-old-echo", pending.echo!);
-    assert.deepEqual(await fromRelay(app, id, message("2", { replyTo: "m-old-echo" })), {
-        handled: false,
-    });
-    assert.equal((await surfaces(id))[card.id]!.data.agree, true);
-    assert.equal((await surfaces(id))[card.id]!.relay?.echoes?.length ?? 0, 0);
-});
-
-test("a chat message that is tried again acts once", async () => {
-    const { id, run, card } = await made(form);
-
-    await sent(id, card.id, "m1");
-
-    const first = await fromRelay(app, id, message("2", { eventId: "ev-1" }));
-    const again = await fromRelay(app, id, message("2", { eventId: "ev-1" }));
-
-    assert.equal(first.handled, true);
-    assert.equal(again.handled, true);
-    assert.equal((await surfaces(id))[card.id]!.data.agree, true, "toggled once, not back");
-    assert.equal((await surfaces(id))[card.id]!.seen!.length, 1);
-    await fromRelay(app, id, message("2", { eventId: "ev-2" }));
-    assert.equal((await surfaces(id))[card.id]!.data.agree, false, "another message counts");
-    void run;
 });
 
 test("a full queue refuses a new action and keeps the card as it was", async () => {

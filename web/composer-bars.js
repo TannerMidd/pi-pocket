@@ -3,10 +3,13 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Avatar } from "./avatar.js";
 import { useBack } from "./back.js";
-import { freehandOn, planAvailable } from "./commands.js";
+import { freehandOn } from "./commands.js";
 import { actions, attempt, canSteer, navigateUp, openSheet, store } from "./store.js";
+import { featureOn } from "./store-state.js";
+import { inSession } from "./transcript-shared.js";
 import { says } from "./turns.js";
 import { html, Icon, shortPath, usePresence } from "./ui.js";
+import { renderView } from "./views.js";
 
 /**
  * The explicit route to the parent on every layout, outside the dock and the scrolling conversation. Up, not forward:
@@ -375,96 +378,134 @@ export function planProposed(view) {
     );
 }
 
-/** A subagent follows its session's plan mode; it is approved there. */
+/**
+ * Plan mode, and the plan that Pi wrote. A subagent follows its session's plan mode; it is approved there. A view draws
+ * it (`core:plan-bar`), and Approve plan is the app's own.
+ */
 export function PlanBar({ blocked }) {
     const { view, conversationId: id } = store.state;
-    const { draft, on, at } = view.plan ?? {};
-    const active = on && planAvailable();
+    const { draft, on: mode, at } = view.plan ?? {};
+    const on = mode === true && featureOn("plan");
 
-    if (!active && !draft) {
+    if (!on && !draft) {
         return null;
     }
 
-    const review =
-        draft &&
+    const subagent = view.conversation?.kind === "subagent";
+    const decides = on && !blocked && !subagent;
+    const proposed = planProposed(view);
+    const off = inSession(id, () => attempt(() => actions.setPlan(false)));
+    const review = inSession(
+        id,
+        () => draft && openSheet({ type: "plan-draft", id, draft, on: mode, at }),
+    );
+    const Approve = () =>
         html`<button
-            class="button small plan-review"
-            aria-haspopup="dialog"
-            onClick=${() => openSheet({ type: "plan-draft", id, draft, on, at })}
+            class="button small primary"
+            disabled=${view.live.busy || !proposed}
+            title=${proposed ? undefined : "Pi has not proposed a plan yet."}
+            onClick=${() => attempt(() => actions.approvePlan(id))}
         >
-            <${Icon} name="plan" size=${16} /> Plan · v${draft.rev}
+            Approve plan
         </button>`;
+    // A saved draft is approved where it is read, in its sheet.
+    const parts = decides && !draft ? { Approve } : {};
+    const model = {
+        conversationId: id,
+        on,
+        subagent,
+        blocked: Boolean(blocked),
+        proposed,
+        draft: draft?.rev ?? null,
+        canTurnOff: decides,
+    };
 
-    if (!active) {
-        return review;
+    const plain = () =>
+        html`<div class="plan-bar">
+            <span class="grow">${on ? "Plan mode is on: Pi changes nothing." : "Plan"}</span>
+            ${decides && html`<button class="link small" onClick=${off}>Turn off</button>`}
+            ${
+                draft &&
+                html`<button class="button small" onClick=${review}>Plan · v${draft.rev}</button>`
+            }
+            ${parts.Approve?.()}
+        </div>`;
+
+    return renderView("core:plan-bar", plain, () => ({
+        model,
+        actions: { off: () => decides && off(), review },
+        parts,
+        required: Object.keys(parts),
+    }));
+}
+
+/** The account roles, lowest first: Pi acts with the lowest of the person who asks and everyone who sees the session. */
+const ROLES = ["viewer", "guest", "owner"];
+const ROLE_WORDS = { viewer: "a viewer", guest: "a guest" };
+
+/**
+ * The role Pi acts with when this person sends (beta 5 design §3): only when it is lower than their own, because someone
+ * with a lower role can see the session. Then a block of Pi's is no surprise. The server says the role
+ * (`view.agentRole`); with none, nothing shows.
+ */
+export function PiRole() {
+    const { view, me } = store.state;
+    const role = view.agentRole?.role;
+
+    if (
+        !me ||
+        !ROLE_WORDS[role] ||
+        ROLES.indexOf(role) < 0 ||
+        ROLES.indexOf(role) >= ROLES.indexOf(me.role)
+    ) {
+        return null;
     }
 
-    const subagent = view.conversation?.kind === "subagent";
-    const proposed = planProposed(view);
-
-    return html`<div class="plan-bar">
-        <span class="grow">
-            <strong>Plan mode.</strong> ${
-                subagent
-                    ? "Read-only — follows parent session."
-                    : blocked
-                      ? "Read-only until a plan is approved."
-                      : proposed
-                        ? "Read-only until you approve a plan."
-                        : "Read-only. Ask Pi for a plan: you approve it here."
-            }
-        </span>
-        ${
-            !blocked &&
-            !subagent &&
-            html`<button class="link small" onClick=${() => attempt(() => actions.setPlan(false))}>
-                Turn off
-            </button>`
-        }
-        ${review}
-        ${
-            !draft &&
-            !blocked &&
-            !subagent &&
-            html`<button
-                class="button small primary"
-                disabled=${view.live.busy || !proposed}
-                title=${proposed ? undefined : "Pi has not proposed a plan yet."}
-                onClick=${() => attempt(() => actions.approvePlan(id))}
-            >
-                Approve plan
-            </button>`
-        }
+    return html`<div
+        class="pi-role muted small"
+        data-part="pi-role"
+        title=${`Someone who can see this session is ${ROLE_WORDS[role]}, so Pi acts as ${ROLE_WORDS[role]}: it reads and changes only what ${ROLE_WORDS[role]} may.`}
+    >
+        Pi acts as ${ROLE_WORDS[role]}
     </div>`;
 }
 
-/** Done when: the check Pi works toward, how many checks it took, and a way to drop it. */
+/**
+ * Done when: the check Pi works toward, how many checks it took, and a way to drop it. A view draws it. The role Pi
+ * acts with shows above it (`PiRole`).
+ */
 export function GoalBar() {
-    const { goal } = store.state.view;
+    return html`<${PiRole} /><${Goal} />`;
+}
+
+function Goal() {
+    const { view, conversationId } = store.state;
+    const { goal } = view;
 
     if (!goal) {
         return null;
     }
 
-    const command = html`<span class="mono">${goal.command}</span>`;
-    const text =
-        goal.status === "met"
-            ? html`<strong>Done:</strong> ${command} passes (check ${goal.tries} of ${goal.max}).`
-            : goal.status === "gave-up"
-              ? html`<strong>Stopped:</strong> ${command} still fails after ${goal.max} checks.`
-              : freehandOn()
-                ? html`<strong>Paused:</strong> ${command} waits while Freehand (experimental) is on.`
-                : html`<strong>Until</strong> ${command} passes${goal.tries > 0 ? ` · check ${goal.tries} of ${goal.max} failed` : ""}.`;
+    const clear = inSession(conversationId, () => canSteer() && attempt(actions.clearGoal));
+    const model = {
+        conversationId,
+        command: goal.command,
+        status: goal.status,
+        tries: goal.tries,
+        max: goal.max,
+        paused: goal.status === "working" && freehandOn(),
+        canClear: canSteer(),
+    };
 
-    return html`<div class=${`goal-bar ${goal.status}`}>
-        <span class="grow">${text}</span>
-        ${
-            canSteer() &&
-            html`<button class="link small" onClick=${() => attempt(actions.clearGoal)}>
-                ${goal.status === "working" ? "Drop" : "Dismiss"}
-            </button>`
-        }
-    </div>`;
+    const plain = () =>
+        html`<div class=${`goal-bar ${goal.status}`}>
+            <span class="grow">
+                Done when: <span class="mono">${goal.command}</span>${" "}(check ${goal.tries} of ${goal.max})
+            </span>
+            ${model.canClear && html`<button class="link small" onClick=${clear}>Drop</button>`}
+        </div>`;
+
+    return renderView("core:goal-bar", plain, () => ({ model, actions: { clear } }));
 }
 
 /** The session's folder does not answer: Pi waits for its instructions, and goes on by itself when they come. */
@@ -481,63 +522,5 @@ export function FolderWaitBar() {
             <strong>This folder does not answer:</strong>${" "}
             <span class="mono">${shortPath(wait.path, server?.home)}</span>. Pi waits for it.
         </span>
-    </div>`;
-}
-
-/** How a watch's last look found the PR's checks, and why a watch ended. */
-const WATCH_CHECKS = {
-    pending: "checks running",
-    passed: "checks pass",
-    failed: "checks failed",
-};
-
-function watchEnded(watch) {
-    switch (watch.status) {
-        case "merged":
-            return "was merged.";
-        case "closed":
-            return "was closed.";
-        case "gave-up":
-            return `had more to tell than ${watch.max} messages: watch stopped.`;
-        case "expired":
-            return "had nothing new for two weeks: watch stopped.";
-        default:
-            return `could not be watched: ${watch.note ?? "something went wrong"}.`;
-    }
-}
-
-/** A PR watch: which PR, its checks, what it sent Pi; stop it, or dismiss one that ended. */
-export function WatchBar() {
-    const { watch } = store.state.view;
-
-    if (!watch) {
-        return null;
-    }
-
-    const pr = html`<a href=${watch.url} target="_blank" rel="noopener">PR #${watch.number}</a>`;
-    const checks = WATCH_CHECKS[watch.checks];
-    const text =
-        watch.status === "watching"
-            ? html`<strong>Watching</strong> ${pr}${checks ? ` · ${checks}` : ""}${watch.sent > 0 ? ` · ${watch.sent} of ${watch.max} sent` : ""}${watch.unchecked ? " · owner's comments only" : ""}${watch.errors > 0 ? " · last look failed" : watch.note ? " · waiting" : ""}`
-            : html`${pr} ${watchEnded(watch)}`;
-
-    return html`<div
-        class=${`watch-bar ${watch.status}`}
-        title=${[
-            watch.title,
-            watch.unchecked &&
-                "Only the repository owner's comments count (write access cannot be verified).",
-            watch.note,
-        ]
-            .filter(Boolean)
-            .join("\n")}
-    >
-        <span class="grow">${text}</span>
-        ${
-            canSteer() &&
-            html`<button class="link small" onClick=${() => attempt(actions.unwatchPr)}>
-                ${watch.status === "watching" ? "Stop" : "Dismiss"}
-            </button>`
-        }
     </div>`;
 }

@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import discord from "../src/server/extensions/pocket-relay/connectors/discord.ts";
-import {
-    RelayError,
-    type RelayContext,
-    type RelayEvent,
-} from "../src/server/extensions/pocket-relay/types.ts";
+import { RelayError, type RelayContext, type RelayEvent } from "pi-pocket/api/relay";
 import { mockServer, type MockSocket } from "./relay-ws-mock.ts";
 
 const TOKEN = "test-token-value";
@@ -113,7 +109,8 @@ test("identifies once, then resumes after a missed heartbeat ACK", async () => {
         (socket) => {
             const resuming = socket.path.startsWith("/resume");
 
-            // The first socket never ACKs a heartbeat, so the connector drops it.
+            // Neither socket accepts a close. The first also misses a heartbeat ACK.
+            socket.ignoreClose();
             hello(socket, resuming ? 60_000 : 30);
             socket.onMessage((data) => {
                 const packet = data as Packet;
@@ -150,9 +147,13 @@ test("identifies once, then resumes after a missed heartbeat ACK", async () => {
     const fake = fakeContext({ apiUrl: `${mock.url}/api` });
     const running = discord.run!(fake.context);
 
-    await until(() => fake.events.length === 2);
+    await until(() => fake.events.length === 2, 800);
+    const stopped = Date.now();
+
     fake.controller.abort();
     await running;
+    assert.ok(Date.now() - stopped < 1000, "a stop does not wait for the dead socket");
+    mock.sockets.forEach((socket) => socket.close());
 
     assert.equal(sent(mock.sockets, 2).length, 1);
     assert.deepEqual(sent(mock.sockets, 6)[0]!.d, { token: TOKEN, session_id: "S1", seq: 2 });
@@ -480,39 +481,3 @@ test("a stop closes with 4000, keeps the session, and leaves no timer", async ()
     });
     assert.ok(!process.getActiveResourcesInfo().includes("Timeout"));
 });
-
-test(
-    "a dead connection: a missed ACK resumes, and a stop ends run()",
-    { timeout: 5000 },
-    async () => {
-        const mock: Mock = await mockServer(
-            () => ({ status: 404 }),
-            (socket) => {
-                // No socket answers a close frame, and the first one never ACKs a heartbeat.
-                socket.ignoreClose();
-                hello(socket, mock.sockets.length === 1 ? 30 : 60_000);
-                socket.onMessage((data) => {
-                    const op = (data as Packet).op;
-                    const d = { session_id: "S", resume_gateway_url: mock.ws, user: { id: BOT } };
-
-                    if (op === 2 || op === 6) {
-                        socket.send({ op: 0, t: op === 2 ? "READY" : "RESUMED", s: 1, d });
-                    }
-                });
-            },
-        );
-
-        mocks.push(mock);
-
-        const fake = fakeContext({ gatewayUrl: mock.ws });
-        const running = discord.run!(fake.context);
-
-        await until(() => sent(mock.sockets, 6).length === 1, 800);
-        const stopped = Date.now();
-
-        fake.controller.abort();
-        await running;
-        assert.ok(Date.now() - stopped < 1000, "a stop does not wait for the dead socket");
-        mock.sockets.forEach((socket) => socket.close());
-    },
-);

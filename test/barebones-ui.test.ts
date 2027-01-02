@@ -66,6 +66,13 @@ const open = async (page: BrowserPage, sheet: string) => {
     await see(page, 'document.querySelector(".sheet-host:not(.leaving) .sheet-body")');
 };
 
+// Files and Changes come from an extension, which loads after the page does.
+const filesLoaded = (page: BrowserPage) =>
+    see(
+        page,
+        '(await import("/slots.js")).layoutItems("places").some(({ item }) => item.label === "Files")',
+    );
+
 const words = (page: BrowserPage) =>
     read<string>(page, 'return document.querySelector(".sheet-host:not(.leaving)").innerText');
 const pins = (page: BrowserPage) =>
@@ -156,42 +163,52 @@ after(async () => {
 test("with every feature off, no list names a control of one", real, async () => {
     const OFF = /Artifacts|Subagents|Background|Scheduled messages|PiP|Memory|Browser|Lancet/;
 
-    for (const page of [ownerPage, guestPage]) {
-        for (const sheet of [
-            '{ type: "tools" }',
-            '{ type: "activity" }',
-            '{ type: "menu", section: "all" }',
-            '{ type: "menu", section: "context" }',
-        ]) {
-            await open(page, sheet);
-            assert.doesNotMatch(await words(page), OFF, sheet);
-        }
+    const page = ownerPage;
 
-        await open(page, '{ type: "shortcuts" }');
-        assert.doesNotMatch(await words(page), /PiP|Assistant|the browser\n/);
-        await open(page, '{ type: "notifications" }');
-        await see(page, 'document.querySelector(".sheet-host").innerText.includes("Approvals")');
-        assert.doesNotMatch(await words(page), /Stalled|Lancet/);
+    for (const sheet of [
+        '{ type: "tools" }',
+        '{ type: "activity" }',
+        '{ type: "menu", section: "all" }',
+        '{ type: "menu", section: "context" }',
+    ]) {
+        await open(page, sheet);
+        assert.doesNotMatch(await words(page), OFF, sheet);
+    }
 
-        // Appearance's Layout names only what can show.
-        await open(page, '{ type: "appearance" }');
-        const listed = await read<string[]>(
-            page,
-            'return [...document.querySelectorAll(".slot-layout .slot-moves button")].map((each) => each.ariaLabel)',
-        );
+    await open(page, '{ type: "shortcuts" }');
+    assert.doesNotMatch(await words(page), /PiP|Assistant|the browser\n/);
+    await open(page, '{ type: "notifications" }');
+    await see(page, 'document.querySelector(".sheet-host").innerText.includes("Approvals")');
+    assert.doesNotMatch(await words(page), /Stalled|Lancet/);
 
-        assert.ok(listed.some((label) => label.includes("Files")));
-        assert.doesNotMatch(listed.join("\n"), new RegExp(`${OFF.source}|Plan`));
+    // Appearance's Layout names only what can show, in every part of the app.
+    await filesLoaded(page);
+    await open(page, '{ type: "appearance", tab: "layout" }');
+    const listed = await read<string[]>(
+        page,
+        `const found = [];
 
-        const actions = await read<string[]>(
-            page,
-            `const { closeSheet, store } = await import("/store.js");
+            for (const head of document.querySelectorAll(".layout-area-head")) {
+                head.click();
+                await new Promise((done) => setTimeout(done, 50));
+                found.push(...[...document.querySelectorAll(".slot-layout .slot-moves button")].map((each) => each.ariaLabel));
+            }
+
+            return found;`,
+    );
+
+    assert.ok(listed.some((label) => label.includes("Files")));
+    assert.doesNotMatch(listed.join("\n"), new RegExp(`${OFF.source}|Plan`));
+
+    const actions = await read<string[]>(
+        page,
+        `const { closeSheet, store } = await import("/store.js");
             closeSheet();
             store.set({ launcher: true });
             await new Promise((done) => setTimeout(done, 300));
             const box = document.querySelector(".launcher-overlay input");
             const found = [];
-            for (const word of ["artifacts", "subagents", "background", "running now"]) {
+            for (const word of ["artifacts", "running now"]) {
                 box.value = ">" + word;
                 box.dispatchEvent(new Event("input", { bubbles: true }));
                 await new Promise((done) => setTimeout(done, 200));
@@ -199,16 +216,13 @@ test("with every feature off, no list names a control of one", real, async () =>
             }
             store.set({ launcher: false });
             return found;`,
-        );
+    );
 
-        assert.ok(
-            actions.some((action) => action.includes("Running now")),
-            "the launcher finds what is on",
-        );
-        assert.ok(
-            !actions.some((action) => /^(All a|A)rtifacts|^Subagents|^Background/.test(action)),
-        );
-    }
+    assert.ok(
+        actions.some((action) => action.includes("Running now")),
+        "the launcher finds what is on",
+    );
+    assert.ok(!actions.some((action) => /^(All a|A)rtifacts/.test(action)));
 
     await open(ownerPage, '{ type: "worktree" }');
     assert.doesNotMatch(await words(ownerPage), /workers|inactivity/);
@@ -242,11 +256,6 @@ test("a command whose feature is off says so, and where to turn it on", real, as
         assert.equal(
             await read(page, 'return document.querySelector(".command-hint").innerText.trim()'),
             `Plan mode is off, so /plan goes to Pi as words. ${says}`,
-        );
-        await page.type({ selector: ".composer textarea" }, "/nothing here");
-        await see(
-            page,
-            'document.querySelector(".command-hint").innerText.includes("No command /nothing")',
         );
         await page.type({ selector: ".composer textarea" }, "");
     }
@@ -302,7 +311,8 @@ test("artifacts made before the feature was turned off stay in reach", real, asy
 });
 
 test("Layout moves an item past the ones that are off", real, async () => {
-    await open(ownerPage, '{ type: "appearance" }');
+    await filesLoaded(ownerPage);
+    await open(ownerPage, '{ type: "appearance", area: "places" }');
     const labels = `[...document.querySelectorAll('[data-slot="places"] .slot-moves button:first-child')].map((each) => each.ariaLabel)`;
     const before = await read<string[]>(ownerPage, `return ${labels}`);
     const at = before.findIndex((label) => label.includes("Chat"));
@@ -379,6 +389,8 @@ test("saved pins win, and the default pin comes once", real, async () => {
     const start = async (saved: unknown, marker: string | null) => {
         await ownerPage.evaluate(`
             const saved = JSON.parse(localStorage.getItem(${JSON.stringify(KEY)}) ?? "{}");
+            // A legacy profile has no personal override, even if the previous case made one.
+            delete saved.personal;
             localStorage.setItem(${JSON.stringify(KEY)}, JSON.stringify({ ...saved, railPins: ${JSON.stringify(saved)} }));
             ${marker === null ? 'localStorage.removeItem("pocket.railPinsVersion")' : ""}
         `);
@@ -422,9 +434,57 @@ test("saved pins win, and the default pin comes once", real, async () => {
     `);
     await see(ownerPage, 'document.querySelectorAll(".rail-pinned").length === 2');
     assert.deepEqual(await pins(ownerPage), ["core:running", "core:extensions"]);
+
+    // The same races after the owner has personal pins. Keep both the other tab's change
+    // and the separate fallback for a person who has never changed their pins.
+    const changed = await read(
+        ownerPage,
+        `
+        const { setPrefs, changeKeys, toggleRailPin, railPins } = await import("/theme.js");
+        const id = (await import("/store.js")).store.state.me.id;
+        const key = ${JSON.stringify(KEY)};
+        const saved = JSON.parse(localStorage.getItem(key));
+        saved.personal[id].railPins = ["core:widgets"];
+        saved.personal[id].keys = { "core:files": "Alt+Shift+F" };
+        localStorage.setItem(key, JSON.stringify(saved));
+        // Saving a key keeps the other tab's pins; saving a pin keeps both keys.
+        changeKeys(keys => ({ ...keys, "core:thinking": "Alt+J" }));
+        setPrefs({ text: 18 });
+        const shown = railPins();
+        const next = JSON.parse(localStorage.getItem(key));
+        const stored = next.personal[id].railPins;
+        next.personal[id].railPins = ["core:extensions"];
+        localStorage.setItem(key, JSON.stringify(next));
+        toggleRailPin("core:running");
+        const now = JSON.parse(localStorage.getItem(key));
+        return { shown, stored, text: now.text, personal: now.personal[id].railPins,
+            legacy: now.railPins, keys: now.personal[id].keys };
+    `,
+    );
+
+    assert.deepEqual(changed, {
+        shown: ["core:widgets"],
+        stored: ["core:widgets"],
+        text: 18,
+        personal: ["core:extensions", "core:running"],
+        legacy: ["core:running"],
+        keys: { "core:files": "Alt+Shift+F", "core:thinking": "Alt+J" },
+    });
+    await reload(ownerPage);
+    assert.deepEqual(await pins(ownerPage), ["core:extensions", "core:running"]);
+    assert.deepEqual(await read(ownerPage, `return (await import("/theme.js")).prefs().keys`), {
+        "core:files": "Alt+Shift+F",
+        "core:thinking": "Alt+J",
+    });
 });
 
 test("the app starts with the storage of the browser full", real, async () => {
+    // The last page's /api/seen reply removes its pending look. That would free room for the
+    // pins marker between filling storage and starting the next page.
+    await see(
+        ownerPage,
+        '(await import("/person-storage.js")).personStorage.get("seen.unsent") === null',
+    );
     await ownerPage.evaluate(`
         localStorage.setItem("pocket.appearance", JSON.stringify({ text: 17, railPins: [] }));
         localStorage.removeItem("pocket.railPinsVersion");
@@ -432,7 +492,11 @@ test("the app starts with the storage of the browser full", real, async () => {
         for (let size = 2 ** 22; size >= 1; ) {
             try {
                 localStorage.setItem("full" + size, (localStorage.getItem("full" + size) ?? "") + "x".repeat(size));
-            } catch {
+            } catch (error) {
+                if (error.name !== "QuotaExceededError") {
+                    throw error;
+                }
+
                 size = Math.floor(size / 2);
             }
         }

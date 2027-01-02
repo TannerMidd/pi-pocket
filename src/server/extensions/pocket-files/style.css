@@ -1,0 +1,1263 @@
+/* Files and Changes: the review, the panel, its tree, and the file viewer. The panel's place beside the conversation, its
+ * motion, the top bar's button, and how a diff looks are the app's (web/style.css): every panel and diff shares them.
+ * This sheet comes after the app's in the same layer, so an equal selector here wins. */
+
+@media (pointer: coarse) {
+    .file-tools .icon-button .icon {
+        width: 18px;
+        height: 18px;
+    }
+}
+
+/* Even a 1ms gutter transition makes Changes measure the reading line before the code wraps. */
+:root[data-motion="reduced"] .dr .dv-col-n {
+    transition-property: none;
+}
+
+@media (pointer: coarse) {
+    .dr .dv-table {
+        line-height: 2;
+    }
+}
+
+/* ─── Review ─────────────────────────────────────────────── */
+.dr {
+    container: review / inline-size;
+    display: flex;
+    flex-direction: column;
+    outline: none;
+    min-width: 0;
+}
+
+/* "N files", the counts, how many are viewed, then the layout and Look again. */
+.dr-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+    padding: 12px;
+    font-size: 13px;
+    color: var(--muted);
+}
+
+/* The folder gives way when there is no room; the branch, a way to switch it, stays in sight. */
+.dr-where {
+    max-width: 100%;
+    flex: 0 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+}
+
+.dr-path {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--faint);
+}
+
+.dr-branch {
+    max-width: 100%;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: calc(var(--r-tag) + 1px);
+    background: var(--card);
+    color: var(--muted);
+}
+
+.dr-branch > span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+@media (hover: hover) {
+    button.dr-branch:hover {
+        background: var(--card-2);
+        color: var(--accent);
+    }
+}
+
+.dr-stats {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+}
+
+.dr-stats strong {
+    color: var(--text);
+    font-weight: 600;
+}
+
+.dr-stats .dv-counts {
+    font-size: 12px;
+}
+
+.dr-viewed {
+    font-size: 12.5px;
+}
+
+/* The layout and Look again, together at the end of the row, or of the next one when there is no room. */
+.dr-actions {
+    flex: none;
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.dr-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 0 12px 10px;
+}
+
+@container review (max-width: 520px) {
+    .dr-summary {
+        gap: 6px 8px;
+        padding: 8px 12px 6px;
+    }
+
+    .dr-where {
+        flex: 1 1 0;
+    }
+
+    .dr-stats {
+        order: 1;
+        flex-basis: 100%;
+    }
+
+    .dr-tools {
+        padding-bottom: 8px;
+    }
+}
+
+.dr-filter,
+.ft-filter {
+    flex: 1;
+    min-width: 7rem;
+    height: 30px;
+    padding: 0 10px;
+    border-color: var(--hair);
+    border-radius: calc(var(--r-row) - 1px);
+}
+
+@media (pointer: fine) {
+    .dr-filter,
+    .ft-filter {
+        font-size: 12.5px;
+    }
+}
+
+.dr-tools .chip {
+    height: 30px;
+    padding: 0 10px;
+    border-radius: calc(var(--r-row) - 1px);
+    background: none;
+    font-size: 12px;
+}
+
+.dr-main {
+    display: grid;
+    gap: 10px;
+    min-width: 0;
+    padding: 0 12px 14px;
+}
+
+.dr.wide .dr-main {
+    grid-template-columns: minmax(170px, 240px) minmax(0, 1fr);
+    align-items: start;
+}
+
+.dr-tree {
+    padding: 6px;
+    border: 1px solid var(--hair);
+    border-radius: var(--r-card);
+    background: var(--card);
+    max-height: 40vh;
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+
+.dr.wide .dr-row {
+    font: var(--scale-small, 13.5px) / 1.35 var(--sans);
+    gap: 5px;
+}
+
+.dr.wide .dr-tree {
+    position: sticky;
+    top: 0;
+    max-height: calc(100dvh - 10rem);
+}
+
+/* Let indentation scale with the tree, but leave room for a name and counts even ten folders down. */
+.dr-row,
+.ft-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-height: var(--scale-segment, 28px);
+    padding: 4px 8px 4px calc(8px + min(30%, var(--depth, 0) * min(3%, 14px)));
+    border-radius: var(--r-seg);
+    text-align: left;
+    color: var(--body);
+    font: 12.5px var(--mono);
+    white-space: nowrap;
+}
+
+.ft-row.muted {
+    color: var(--muted);
+}
+
+@media (hover: hover) {
+    .dr-row:hover,
+    .ft-row:hover {
+        background: var(--hover);
+    }
+}
+
+.dr-row.on,
+.ft-row.on {
+    background: var(--accent-soft);
+    box-shadow: inset 3px 0 var(--accent);
+    color: var(--text);
+}
+
+.dr-row.dir,
+.ft-row.dir {
+    font-weight: 500;
+    color: var(--text);
+}
+
+.dr-row .chev,
+.ft-row .chev {
+    flex: none;
+    width: 12px;
+    color: var(--faint);
+}
+
+.dr-row:active,
+button.ft-row:active {
+    background: var(--pressed);
+}
+
+.dr-row.seen .dr-name {
+    color: var(--muted);
+}
+
+.dr-name,
+.ft-name {
+    min-width: 0;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.ft-row.match {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 2px 8px;
+    padding-block: 6px;
+}
+
+.ft-row.match .icon {
+    grid-row: 1 / span 2;
+}
+
+.ft-row.match .ft-parent {
+    margin-left: 0;
+    padding-left: 0;
+    text-align: left;
+}
+
+.dr-pi {
+    color: var(--spark);
+    font-size: 11px;
+}
+
+.dr-tail {
+    flex: none;
+    margin-left: auto;
+    max-width: 38%;
+    padding-left: 6px;
+    color: var(--ok);
+}
+
+.dr-tail .dv-counts {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    row-gap: 0;
+    font-size: 11px;
+}
+
+.dr-files {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+}
+
+.dr-file {
+    scroll-margin-top: 0.3rem;
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 140px;
+}
+
+.dr-file[data-restoring] {
+    content-visibility: visible;
+}
+
+.dr-file .dv-head {
+    transition: box-shadow var(--t-fade) var(--ease-out);
+}
+
+.dr-file[aria-current] .dv-head {
+    box-shadow: inset 3px 0 var(--accent);
+}
+
+/* Leave room for the sticky header when moving through the line numbers and expansion buttons. */
+.dr .dv-scroll button {
+    scroll-margin-top: 46px;
+}
+
+.dr-clean {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 2.5rem 1rem;
+    color: var(--ok);
+    font-size: 0.85rem;
+}
+
+.dr-clean p {
+    overflow-wrap: anywhere;
+    margin: 0;
+    color: var(--muted);
+}
+
+.dr-pionly {
+    padding: 0 12px 14px;
+}
+
+.dr-pionly .list-item {
+    font-size: 0.8rem;
+}
+
+/* ─── Files tile ───────────────────────────────────────────── */
+
+/* Phones and narrow windows: over the conversation, as the Browser panel is. Wide screens: a window beside it. */
+.files-tile {
+    position: fixed;
+    inset: 0;
+    z-index: 15;
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+    padding-bottom: env(safe-area-inset-bottom);
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+}
+
+.files-resize {
+    display: none;
+}
+
+@media (max-width: 1099px) {
+    :root[data-tiling="on"] .files-tile.window {
+        border: 0;
+        border-radius: 0;
+        box-shadow: none;
+    }
+
+    /* Over the conversation, below 1100px: no frame of its own. */
+}
+
+@media (min-width: 1100px) {
+    .layout.filing .files-tile {
+        position: relative;
+        inset: auto;
+        z-index: auto;
+        /* Favor a two-column file view (600px) before giving extra room to the conversation. */
+        flex: 0 1 var(--files-w, min(44%, max(600px, 39%)));
+        min-width: 320px;
+        max-width: calc(100% - 440px);
+        height: 100dvh;
+        border-left: 1px solid var(--hair);
+        padding-inline: 0 var(--inset-r);
+    }
+
+    :root[data-tiling="on"] .layout.filing .files-tile {
+        height: auto;
+    }
+
+    /* Folding the sidebar hides its handle, not the Files handle. */
+    :root .files-tile > .files-resize {
+        display: block;
+        left: 0;
+        right: auto;
+    }
+}
+
+.ft-view .file-image,
+.file-viewer > .file-image {
+    align-self: flex-start;
+    width: auto;
+    height: auto;
+}
+
+.ft-row.ft-status {
+    width: calc(100% - 18px);
+    margin-inline-start: 18px;
+    gap: 8px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-family: var(--sans);
+}
+
+.ft-row.ft-status .spinner {
+    flex: none;
+}
+
+/* The bar: Files and Changes as a switch, the folder, and close. */
+.files-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    height: calc(var(--panel-bar-h) + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) 10px 0 14px;
+    border-bottom: 1px solid var(--hair);
+}
+
+.files-bar .icon-button {
+    width: 34px;
+    height: 34px;
+    color: var(--muted);
+}
+
+@media (hover: hover) {
+    .files-bar .icon-button:hover {
+        color: var(--text);
+    }
+}
+
+.files-root {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    color: var(--faint);
+    font: 11.5px var(--mono);
+}
+
+.files-root > * {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.files-root bdi {
+    flex: none;
+    max-width: 100%;
+    color: var(--text);
+    font-weight: 600;
+}
+
+/* The switch between Files and Changes, and the review's layout: a track with the chosen one raised. */
+.files-tabs,
+.dr-layout {
+    display: flex;
+    flex: none;
+    padding: 3px;
+    border-radius: var(--r-control);
+    background: var(--card);
+}
+
+.files-tabs button,
+.dr-layout button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 12px;
+    border-radius: var(--r-seg);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--muted);
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out);
+}
+
+@media (hover: hover) {
+    .files-tabs button:hover,
+    .dr-layout button:hover {
+        color: var(--text);
+    }
+}
+
+.files-tabs,
+.files-tabs button {
+    position: relative;
+}
+
+.files-tabs button.on {
+    color: var(--text);
+}
+
+.files-tabs :is(button:focus-visible, button.on) {
+    outline-offset: -2px;
+}
+
+.dr-layout button.on {
+    background: var(--raised);
+    color: var(--text);
+}
+
+.dr-layout {
+    padding: 2px;
+    border-radius: var(--r-row);
+}
+
+.dr-layout button {
+    height: 26px;
+    padding: 0 10px;
+    font-size: 12px;
+}
+
+.files-count {
+    display: grid;
+    place-items: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: var(--r-pill);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font: 600 10px/1 var(--mono);
+}
+
+.files-body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+
+/* As wide as the tile, never as wide as what is inside: a long line or a wide page scrolls within it instead. */
+.files-bar,
+.files-body {
+    width: 100%;
+}
+
+.files-body[hidden] {
+    display: none;
+}
+
+/* Only the inner views move. The tile remains the containing block for the full-screen file. */
+:root:not([data-motion="reduced"]) .files-body:not([hidden]) :is(.ft-pane, .dr) {
+    animation: switch-view 240ms var(--ease-out);
+}
+
+.files-body .ft-pane {
+    --switch-from: -12px;
+}
+
+/* Files: the tree, and the open file beside it when the tile is wide enough, or instead of it when not. */
+.ft {
+    display: flex;
+    height: 100%;
+    min-height: 0;
+}
+
+.ft-pane {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.ft.side .ft-pane {
+    flex: 0 0 220px;
+    border-right: 1px solid var(--hair);
+}
+
+.ft-tools {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 10px 8px 6px 10px;
+}
+
+.ft-tools .icon-button {
+    width: 28px;
+    height: 28px;
+    border-radius: calc(var(--r-row) - 1px);
+    color: var(--muted);
+}
+
+@media (hover: hover) {
+    .ft-tools .icon-button:hover {
+        color: var(--text);
+    }
+}
+
+.ft-tree {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 2px 6px 10px;
+}
+
+.ft-spacer {
+    width: 12px;
+    flex: none;
+}
+
+.ft-row.dot .ft-name {
+    color: var(--muted);
+}
+
+.ft-row.changed.deleted .ft-name {
+    color: var(--err);
+    text-decoration: line-through;
+}
+
+/* M, A, D: what changed in a file, at the row's end; a folder with changes inside has a dot. */
+.ft-kind {
+    margin-left: auto;
+    padding-left: 6px;
+    font: 600 10px var(--mono);
+}
+
+.ft-kind.modified,
+.ft-kind.renamed {
+    color: var(--warn);
+}
+
+.ft-kind.new,
+.ft-kind.added {
+    color: var(--ok);
+}
+
+.ft-kind.deleted {
+    color: var(--err);
+}
+
+.ft-dot {
+    width: 6px;
+    height: 6px;
+    margin-left: auto;
+    border-radius: 50%;
+    background: var(--warn);
+    flex: none;
+}
+
+/* Matches for what was typed in Go to file: an icon, the name, then its folder. */
+.ft-row.match {
+    padding-left: 8px;
+}
+
+.ft-row.match .icon {
+    flex: none;
+    color: var(--muted);
+}
+
+.ft-row mark {
+    background: none;
+    color: var(--accent);
+    font-weight: 800;
+}
+
+.ft-parent {
+    min-width: 0;
+    margin-left: auto;
+    padding-left: 0.6rem;
+    color: var(--faint);
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    direction: rtl;
+}
+
+.ft-note {
+    padding: 0.5rem 0.8rem;
+    overflow-wrap: anywhere;
+}
+
+.ft-view {
+    container-type: inline-size;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+}
+
+.ft-view-head {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    flex: none;
+    min-height: 42px;
+    padding: 6px 10px 6px 14px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--hair);
+}
+
+.ft-view-head .icon-button {
+    width: 28px;
+    height: 28px;
+    border-radius: calc(var(--r-row) - 1px);
+    color: var(--muted);
+}
+
+.ft-title {
+    flex: 1;
+    min-width: 0;
+}
+
+.ft-view-name {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font: 600 12.5px var(--mono);
+    color: var(--text);
+}
+
+/* In the tile, the file's code fills the view on the code's ground; the bar above it is the viewer's own buttons. */
+.ft-view .file-viewer {
+    flex: 1;
+    gap: 0;
+}
+
+.ft-view .file-viewer > :not(.file-tools, .file-view) {
+    margin: 10px 14px;
+}
+
+.ft-view-name:has(span) {
+    display: flex;
+}
+
+.ft-view-name span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ft-view-name span + span {
+    flex: none;
+    max-width: 50%;
+}
+
+.ft-info {
+    display: flex;
+    overflow: hidden;
+    color: var(--muted);
+    font: 12px/1.5 var(--mono);
+    white-space: pre;
+}
+
+.ft-folder {
+    direction: rtl;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ft-view-head .file-tools {
+    padding: 0;
+    gap: 4px;
+    justify-content: flex-end;
+}
+
+@container (min-width: 540px) {
+    .ft-close {
+        order: 1;
+    }
+}
+
+@container (width < 540px) {
+    .ft-view-head .file-tools {
+        flex-basis: 100%;
+    }
+}
+
+.ft-view .file-view {
+    flex: 1;
+    border: 0;
+    border-radius: 0;
+}
+
+.ft-empty {
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+}
+
+/* The file viewer, in the tile and the sheet: a bar of what the file is and what can be done with it, then the file. */
+.file-viewer {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-width: 0;
+}
+
+.file-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.file-tools select {
+    width: auto;
+    max-width: min(11rem, 100%);
+    text-overflow: ellipsis;
+}
+
+.file-tools .file-path {
+    flex: 1 1 min(14rem, 100%);
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* The files a path may mean: a line each, its folder cut from the left so that what tells them apart stays. */
+.file-absent {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.file-match {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: 40px;
+    text-align: left;
+    color: var(--text);
+    font: 13px var(--mono);
+    white-space: nowrap;
+}
+
+@media (hover: hover) {
+    .file-match:hover .file-match-name {
+        color: var(--accent);
+    }
+}
+
+.file-match-folder {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    direction: rtl;
+    color: var(--muted);
+}
+
+.file-match-name {
+    flex: none;
+    max-width: 75%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.file-tools .icon-button {
+    width: 32px;
+    height: 32px;
+}
+
+@media (max-width: 699px) {
+    .file-tools .file-path {
+        flex-basis: 100%;
+    }
+}
+
+@media (min-width: 1100px) and (not (pointer: coarse)) {
+    .files-resize:not(:hover)::before {
+        opacity: 1;
+        transform: none;
+        background: var(--edge);
+    }
+
+    .files-tile.resizing > .files-resize::before {
+        background: var(--accent);
+    }
+
+    .files-root {
+        padding-left: 6px;
+        color: var(--muted);
+        font-size: var(--scale-label, 12px);
+    }
+
+    .files-tabs button {
+        height: var(--scale-segment, 30px);
+        font-size: var(--scale-small, 14px);
+        font-weight: 550;
+    }
+
+    .ft.side .ft-pane {
+        flex-basis: clamp(220px, 30%, 296px);
+        background: var(--panel);
+    }
+
+    .ft-tools {
+        flex: none;
+        height: var(--scale-tools, 60px);
+        padding: 0 8px 0 12px;
+        border-bottom: 1px solid var(--hair);
+    }
+
+    .ft-filter {
+        min-width: 0;
+        height: var(--scale-control, 32px);
+        font-size: 13px;
+        background: var(--field);
+    }
+
+    .ft-tools .icon-button,
+    .ft-view-head .icon-button {
+        width: var(--scale-control, 32px);
+        height: var(--scale-control, 32px);
+    }
+
+    .ft-tree {
+        padding: 6px 6px 12px 10px;
+    }
+
+    .ft-row {
+        min-height: calc(var(--scale-tree, 22px) + 6px * var(--space-y));
+        padding: 3px 8px 3px calc(6px + min(30%, var(--depth, 0) * 12px));
+        scroll-margin-block: 6px;
+        font: var(--scale-small, 13.5px) / 1.35 var(--sans);
+    }
+
+    .ft-row.dir {
+        font-weight: 550;
+    }
+
+    .ft-row .chev,
+    .ft-spacer {
+        width: 14px;
+        height: 14px;
+        color: var(--muted);
+    }
+
+    .ft-kind {
+        padding-left: 0;
+        font-size: 11px;
+    }
+
+    .ft-parent {
+        font-size: 12px;
+        color: var(--muted);
+    }
+
+    .ft-view-head {
+        min-height: 60px;
+        padding: 8px 10px 8px 16px;
+    }
+
+    .ft-view-name {
+        font-size: 14px;
+        line-height: 1.5;
+    }
+
+    .ft-view .file-view {
+        font-size: 13.5px;
+        line-height: 1.6;
+        padding-block: 12px;
+    }
+
+    @container (width < 480px) {
+        .ft-view .file-view {
+            font-size: 12.5px;
+        }
+    }
+    .ft-view .file-line .ln {
+        width: 52px;
+        padding-right: 14px;
+        color: var(--muted);
+    }
+
+    .ft-view .file-viewer > .md {
+        margin: 20px auto;
+        padding-inline: 24px;
+        width: min(100%, 76ch);
+        font-size: var(--text-size);
+        line-height: var(--leading);
+    }
+
+    .ft-view .md h1 {
+        font-size: 1.4em;
+    }
+}
+
+/* The file viewer: line numbers, the line asked for marked, long lines wrapped. */
+.file-path {
+    overflow-wrap: anywhere;
+    margin-top: 0;
+}
+
+.file-view {
+    font: 12px/1.7 var(--mono);
+    background: var(--code-bg);
+    border: 1px solid var(--hair);
+    border-radius: var(--r-card);
+    padding: 10px 0;
+    overflow-x: auto;
+}
+
+.file-line {
+    display: flex;
+    min-width: 0;
+}
+
+/* The first line Show all added, focused in place of its button: the ring inside the clipped block. */
+.file-line:focus-visible {
+    outline-offset: -2px;
+}
+
+.file-line .ln {
+    flex: none;
+    width: 42px;
+    padding-right: 14px;
+    text-align: right;
+    color: var(--faint);
+    user-select: none;
+}
+
+.file-line .lt {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    min-width: 0;
+    color: var(--body);
+    padding-right: 12px;
+}
+
+.file-line.on {
+    background: var(--accent-soft);
+    box-shadow: inset 2px 0 var(--accent);
+}
+
+.file-line.on .ln {
+    color: var(--accent);
+}
+
+.file-image {
+    max-width: 100%;
+    border: 1px solid var(--hair);
+    border-radius: var(--radius);
+}
+
+.file-entry {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+/* A wide desktop can have no pointer (keyboard only). Keep the touch layout for coarse pointers. */
+@media (min-width: 960px) and (not (pointer: coarse)) {
+    /* In a sheet, the buttons stay in sight as the file scrolls. */
+    .sheet.dialog .file-viewer > .file-tools {
+        position: sticky;
+        top: calc(-16px * var(--space-y));
+        z-index: 1;
+        padding-block: 6px;
+        background: var(--panel);
+    }
+
+    .sheet.dialog .sheet-body:has(.file-viewer) {
+        scroll-padding-top: 56px;
+    }
+}
+
+.file-tools .button.on {
+    color: var(--err);
+}
+
+/* The Files tile's way back to the conversation, where the tile covers it. */
+.files-bar .files-back {
+    width: 44px;
+    height: 44px;
+    margin-left: -8px;
+    color: var(--text);
+}
+
+/*
+ * A file open where the tile is too narrow for it beside the tree is a screen of its own, over the whole tile (the
+ * tile is the nearest positioned box): its header, with the way back to the tree, is the only one. The tree stays
+ * underneath as it was, scrolled where it was.
+ */
+.ft:not(.side) > .ft-view {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    background: var(--bg);
+    animation: push-in 0.32s var(--ease-out);
+}
+
+.ft:not(.side) > .ft-view.leaving {
+    animation: push-out 0.24s var(--ease-in-out) forwards;
+}
+
+@media (max-width: 1099px) {
+    .files-tile:has(> .files-body:not([hidden]) > .ft:not(.side) > .ft-view:not(.leaving))
+        > .files-bar {
+        visibility: hidden;
+    }
+
+    /* The absolute viewer covers the tile's padding too. A docked or split viewer is already inside it. */
+    .ft:not(.side) > .ft-view {
+        padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+        padding-bottom: env(safe-area-inset-bottom);
+    }
+
+    .ft:not(.side) > .ft-view > .ft-view-head {
+        padding-top: calc(6px + env(safe-area-inset-top));
+    }
+
+    /* Under a file that covers the whole tile, the tile's bar is out of reach of taps, keys, and screen readers too. */
+}
+
+@media (min-width: 1100px) {
+    .files-tile .ft {
+        position: relative;
+    }
+
+    /* Docked beside the conversation, the tile keeps its tabs and its close button above the file. */
+}
+
+@media (pointer: coarse) {
+    .files-tabs button {
+        height: 40px;
+        padding: 0 14px;
+        font-size: 14px;
+    }
+
+    .ft-tools .icon-button,
+    .ft-view-head .icon-button {
+        width: 44px;
+        height: 44px;
+    }
+
+    .ft-view-head {
+        min-height: 48px;
+        padding-left: 6px;
+    }
+
+    .ft-view-name {
+        font-size: 14px;
+    }
+
+    .ft-view-head .ft-view-name {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    .ft-filter {
+        min-height: 42px;
+    }
+
+    .ft-row {
+        min-height: 44px;
+        gap: 8px;
+        padding-left: calc(10px + min(30%, var(--depth, 0) * min(3%, 16px)));
+        font-size: 14px;
+    }
+
+    .ft-row .icon {
+        width: 16px;
+        height: 16px;
+    }
+
+    .ft-row .chev {
+        width: 14px;
+        height: 14px;
+    }
+
+    .ft-spacer {
+        width: 14px;
+    }
+
+    .dr-row {
+        min-height: 40px;
+    }
+}
+
+@media (pointer: coarse) {
+    .dr-tools .chip {
+        min-height: 38px;
+    }
+
+    .dr-filter {
+        min-height: 40px;
+    }
+
+    .file-tools .icon-button {
+        width: 40px;
+        height: 40px;
+    }
+
+    .dr-branch {
+        position: relative;
+    }
+
+    .dr-branch::after {
+        content: "";
+        position: absolute;
+        inset: max(-10px, var(--status-inset, -10px)) -6px;
+    }
+
+    .dr-actions .dr-layout button {
+        min-height: 40px;
+    }
+}
+
+@container (max-width: 520px) {
+    .dr .dv-scroll button {
+        scroll-margin-top: 86px;
+    }
+}
+
+@media (min-width: 700px) and (pointer: fine) {
+    .files-bar .icon-button {
+        width: var(--scale-control);
+        height: var(--scale-control);
+    }
+}
+
+@keyframes push-in {
+    from {
+        transform: translateX(100%);
+    }
+}
+
+@keyframes push-out {
+    to {
+        transform: translateX(100%);
+    }
+}

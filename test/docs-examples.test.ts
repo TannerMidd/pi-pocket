@@ -14,7 +14,7 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, readdirSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -103,6 +103,11 @@ before(async () => {
         copyFileSync(join(EXAMPLES, file), join(dropIns, file));
     }
 
+    // The browser modules that are folders.
+    for (const folder of ["atlas", "workbench", "workbench-next"]) {
+        cpSync(join(EXAMPLES, folder), join(dropIns, folder), { recursive: true });
+    }
+
     app = await openApp(scriptedModel(route), data);
 });
 
@@ -120,27 +125,24 @@ test("the example extensions load as drop-ins, off until the owner turns them on
     );
 
     assert.deepEqual(
-        listed.map((module) => [module.file, module.enabled]),
-        [
-            ["approval-monitor.ts", false],
-            ["clock.ts", false],
-            ["my-words.ts", false],
-            ["no-force-push.ts", false],
-            ["quiet-note.ts", false],
-            ["read-page.ts", false],
-            ["server-status.ts", false],
-            ["time-gap.ts", false],
-        ],
+        listed.map((module) => module.file).sort(),
+        readdirSync(EXAMPLES)
+            .filter((name) => name.endsWith(".ts"))
+            .sort(),
     );
+    assert.ok(listed.every((module) => !module.enabled));
 
     for (const file of [
         "approval-monitor.ts",
+        "atlas.ts",
         "clock.ts",
+        "find-screen.ts",
         "my-words.ts",
         "no-force-push.ts",
         "quiet-note.ts",
         "read-page.ts",
         "server-status.ts",
+        "session-mention.ts",
     ]) {
         await app.setExtensionEnabled(owner(app), file, true);
     }
@@ -236,6 +238,18 @@ test("the example extensions load as drop-ins, off until the owner turns them on
     const client = app.webs.clients(owner(app)).find((each) => each.module === "server-status");
 
     assert.ok(client !== undefined, "its browser module is there");
+
+    // Session mention's route finds the asker's sessions by words of a title.
+    const find = app.webs.match("session-mention", "GET", ["sessions"], owner(app));
+
+    assert.ok(find !== undefined && "route" in find, "its route is there");
+    const mine = [{ id: 7, title: "Compact rail", cwd: "/", archived: false, updatedAt: 0 }];
+    const rows = await find.route.handle({
+        query: new URLSearchParams({ q: "rail" }),
+        sessions: () => [...mine, { ...mine[0]!, id: 8, title: "Other" }],
+    } as never);
+
+    assert.deepEqual(rows, [{ id: 7, title: "Compact rail" }]);
 
     // The live row clips a long note. The model still reads every character, including past that clip.
     await say(app, id, "leave a quiet note");

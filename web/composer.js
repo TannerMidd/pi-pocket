@@ -1,15 +1,14 @@
-// The message box: send, steer or queue while busy, attach files, mention files with @, run commands with !, recall
-// what was sent before (↑, Ctrl+R), fold long pastes, pick the model, stop.
+// The message box: send, steer or queue while busy, attach files, mention files and more with @, run commands with !,
+// recall what was sent before (↑, Ctrl+R), fold long pastes, pick the model, stop.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { WatchBar } from "./automation-views.js";
 import { boxKey, keyBox } from "./box-keys.js";
-import { browserAvailable } from "./browser.js";
-import { chatUnread, TypingLine } from "./chat.js";
+import { TypingLine } from "./chat.js";
 import {
     loadTemplates,
     offFeature,
     parseCommand,
     parseTemplate,
-    planAvailable,
     suggestCommands,
     templatesKnown,
 } from "./commands.js";
@@ -27,10 +26,11 @@ import {
     withoutQuote,
     withQuotes,
 } from "./quote-text.js";
-import { loadFiles, mentionAt, mentionText, suggestFiles } from "./files.js";
-import { widgetsAvailable } from "./features.js";
+import { widgetsAvailable } from "./media.js";
+import { mentionSources } from "./extension-ui.js";
+import { readyMentions, useMentionRows } from "./mention-rows.js";
+import { chosenIndex, mentionAt, searchMentions } from "./mention-search.js";
 import { loadWidgets, widgetList, widgetMention } from "./widget-open.js";
-import { filesAvailable } from "./files-panel.js";
 import { remember, searchHistory, sentHistory } from "./history.js";
 import { personStorage } from "./person-storage.js";
 import {
@@ -48,10 +48,19 @@ import {
     takeInsert,
     typing,
     uid,
+    viewSynced,
     worktreeReleasedOf,
 } from "./store.js";
 import { useDock } from "./dock.js";
-import { ComposerRow } from "./composer-more.js";
+import { ComposerLayout } from "./composer-more.js";
+import {
+    editingLocally,
+    editorSelected,
+    fieldOf,
+    inField,
+    renderEditor,
+} from "./composer-editor.js";
+import { sessionVisit } from "./store-state.js";
 import { defineItem } from "./slots.js";
 import { ReleasedDraft } from "./session-draft.js";
 import { TeamBar } from "./team-bar.js";
@@ -59,6 +68,7 @@ import { TrustBar } from "./trust.js";
 import { StatusLine } from "./status-line.js";
 import { fingerprint } from "./text-hash.js";
 import { prefs } from "./theme.js";
+import { control, decisionProps } from "./control-view.js";
 import { MicButton, useDictation } from "./voice.js";
 import {
     DriverBar,
@@ -71,7 +81,6 @@ import {
     ParentSessionButton,
     PlanBar,
     SEND_MODES,
-    WatchBar,
 } from "./composer-bars.js";
 import {
     backKey,
@@ -95,6 +104,7 @@ import {
     pasteLabel,
     pasteTokens,
     rememberPreview,
+    receipts,
     requestKey,
     saveAttached,
     savePastes,
@@ -104,19 +114,7 @@ import {
     takenBack,
     takingBack,
 } from "./composer-drafts.js";
-import {
-    APPLE,
-    formatBytes,
-    html,
-    Icon,
-    Marked,
-    modelLabel,
-    shortModelName,
-    Slide,
-    Spinner,
-    usePresence,
-    useSlide,
-} from "./ui.js";
+import { APPLE, formatBytes, html, Icon, Marked, Slide, Spinner, useSlide } from "./ui.js";
 
 export { StatusLine };
 
@@ -125,124 +123,6 @@ const coarse = matchMedia("(pointer: coarse)").matches;
 let openedByAlt = null;
 
 export const openingByAlt = (id) => (openedByAlt = APPLE ? id : null);
-
-const OPTION_LABELS = { history: "Sent before", file: "Files", slash: "Slash commands" };
-
-function Options({ kind, pick, count, onCancel, children }) {
-    const [shown, leaving] = usePresence(kind, 140);
-    const rows = useRef(null);
-    const list = useRef(null);
-
-    // Scroll only the list. During rotation, scrollIntoView can also move the short pane and
-    // leave Send behind the rail after the keyboard settles. Divide out any ancestor transform
-    // scale (such as desktop window popin) because rects are visual while scrollTop is layout px.
-    const showPick = () => {
-        const menu = list.current;
-        const option = menu && !menu.inert && menu.querySelector(".command.on");
-
-        if (!option) {
-            return;
-        }
-
-        const box = menu.getBoundingClientRect();
-        const scale = menu.offsetHeight > 0 ? box.height / menu.offsetHeight : 0;
-
-        if (!(scale > 0)) {
-            return;
-        }
-
-        const row = option.getBoundingClientRect();
-        const top = box.top + menu.clientTop * scale;
-        const bottom = top + menu.clientHeight * scale;
-
-        if (row.top < top) {
-            menu.scrollTop += (row.top - top) / scale;
-        } else if (row.bottom > bottom) {
-            menu.scrollTop += (row.bottom - bottom) / scale;
-        }
-    };
-
-    if (!leaving) {
-        rows.current = kind ? children : null;
-    }
-
-    useLayoutEffect(() => {
-        if (!kind) {
-            return;
-        }
-
-        const menu = list.current;
-        const editor = menu.parentElement;
-        const pane = menu.closest(".pane");
-        const chat = pane.querySelector(":scope > .scroller");
-        const dock = pane.querySelector(":scope > .composer-wrap > .dock");
-        const box = editor.querySelector(".composer");
-
-        if (!chat || !dock) {
-            return;
-        }
-
-        const place = () => {
-            let room = 0;
-
-            if (
-                dock.matches(":empty") &&
-                !chat.hasAttribute("data-approval") &&
-                !editor.hasAttribute("data-side-options") &&
-                !editor.querySelector(".command-hint")
-            ) {
-                // Measure with the list out of flow. Inline, it can push the top of the chat
-                // up in a short pane, making room that disappears as soon as the list floats.
-                menu.toggleAttribute("data-floating", true);
-                room =
-                    Math.floor(
-                        box.getBoundingClientRect().top -
-                            Math.max(0, chat.getBoundingClientRect().top),
-                    ) - 16;
-            }
-
-            const floating = room >= 112;
-
-            menu.toggleAttribute("data-floating", floating);
-            menu.style.setProperty("--options-room", floating ? `${room}px` : "");
-        };
-
-        // An approval, rotation or keyboard can shrink the list without resizing the input.
-        const observer = new ResizeObserver(place);
-        const selection = new ResizeObserver(showPick);
-
-        place();
-        selection.observe(menu);
-        observer.observe(pane);
-        observer.observe(chat);
-        observer.observe(editor);
-        observer.observe(dock);
-        const approval = new MutationObserver(place);
-
-        approval.observe(chat, { attributes: true, attributeFilter: ["data-approval"] });
-
-        return () => {
-            observer.disconnect();
-            approval.disconnect();
-            selection.disconnect();
-        };
-    }, [kind]);
-    useLayoutEffect(showPick, [pick, count, kind]);
-
-    return (
-        shown &&
-        html`<div
-        id=${leaving ? undefined : "composer-options"}
-        class=${`commands ${shown}-options`}
-        role="listbox"
-        aria-label=${OPTION_LABELS[shown]}
-        onCancel=${onCancel}
-        data-state=${leaving ? "closing" : undefined}
-        inert=${leaving}
-        ref=${list}
-    >${rows.current}</div>`
-    );
-}
 
 function wordHits(line, query) {
     const lower = line.toLowerCase();
@@ -263,8 +143,8 @@ function wordHits(line, query) {
 const REMEMBER_CHARS = 20_000;
 
 /**
- * The saved widgets an @ offers, shaped as the file rows are: only ones with a word that starts as typed, so that a
- * bare @ or a path stays about files.
+ * The saved widgets an @ offers, shaped as the other rows are: only ones with a word that starts as typed, so that a
+ * bare @ or a path stays about what else it suggests.
  */
 function suggestWidgets(query) {
     const needle = query.toLowerCase();
@@ -387,7 +267,7 @@ function restorePosition(id, element) {
         element.setSelectionRange(...saved.range);
 
         if (saved.top) {
-            element.scrollTop = saved.top;
+            fieldOf(element).scrollTop = saved.top;
         }
     }
 }
@@ -423,7 +303,12 @@ function placeMention(draft, at, mention, blocks) {
 
 export function Composer({ focusOnOpen = true }) {
     const { view, conversationId } = store.state;
+    const local = editingLocally();
     const personId = store.state.me?.id ?? null;
+    const opened = useRef({ conversationId, personId });
+
+    // A cached session can first draw before the browser knows the signed-in person.
+    opened.current.personId ??= personId;
     const historyScope = { person: store.state.me?.id, conversation: conversationId };
     const [text, setText] = useState(() => drafts.get(conversationId));
     const [files, setFiles] = useState(() => loadAttached(conversationId));
@@ -436,7 +321,7 @@ export function Composer({ focusOnOpen = true }) {
     // Slash command suggestions: the highlighted one, and whether Escape hid the list.
     const [pick, setPick] = useState(0);
     const [hideCommands, setHideCommands] = useState(false);
-    // File mentions: where the caret is, and the mention Escape hid (by where it starts).
+    // Mentions: where the caret is, and the mention Escape hid (by where it starts).
     const [caret, setCaret] = useState(() => drafts.get(conversationId).length);
     const [hiddenMention, setHiddenMention] = useState(null);
     const [pastes, setPastes] = useState(() => loadPastes(conversationId));
@@ -463,6 +348,7 @@ export function Composer({ focusOnOpen = true }) {
     const boxText = searchQuery ?? text;
     const [inlineFiles, setInlineFiles] = useState(() => localStorage.getItem(INLINE_KEY) === "1");
     const box = useRef(null);
+    const [frameWidth, setFrameWidth] = useState(0);
 
     // While the box makes an edit of its own (`rewrite`), its `beforeinput` is not checked again.
     const rewriting = useRef(false);
@@ -475,6 +361,7 @@ export function Composer({ focusOnOpen = true }) {
         let top = 0;
         let composing = false;
         let pending = false;
+        let refocus = false;
         const atEnd = (element) =>
             element.scrollHeight - element.scrollTop <= element.clientHeight + 8;
 
@@ -526,37 +413,29 @@ export function Composer({ focusOnOpen = true }) {
             }
         });
 
-        // A landscape keyboard can leave room for only the box and status (about 100px),
-        // not another 46px row. Measure the pane after the rail, not the layout viewport.
-        // The editor's width already excludes the safe insets. Leave at least 286px for
-        // the field, the 6px grid gap and 112px for the list.
-        let paneHeight = 0;
-        let editorWidth = 0;
-        const room = new ResizeObserver((entries) => {
-            for (const { target, contentRect } of entries) {
-                if (target.matches(".pane")) {
-                    paneHeight = contentRect.height;
-                } else {
-                    editorWidth = contentRect.width;
-                }
-            }
-
-            const edit = box.current?.closest(".composer-edit");
-
-            edit?.toggleAttribute("data-side-options", paneHeight < 146 && editorWidth >= 404);
-            // On a short screen keep at least a column of 180px for files and the rest for the quote.
-            edit?.toggleAttribute("data-tight", paneHeight < 380);
-            edit?.toggleAttribute("data-side-extras", paneHeight < 380 && editorWidth >= 460);
-        });
+        // Observe the frame around the real field, not a DOM handle supplied by a provider.
+        const size = new ResizeObserver(([entry]) =>
+            setFrameWidth(Math.round(entry.contentRect.width)),
+        );
 
         return (element) => {
-            if (box.current && !composing && !searchingNow.current) {
+            // A live change of layout can move the field to a new parent. Keep its focus only across that swap,
+            // never when the person opened a sheet or lost the turn.
+            const previous = fieldOf(box.current);
+
+            if (inField(box.current, document.activeElement)) {
+                refocus = true;
+                // A moved part may mount again in the host's post-commit check, not the first render.
+                requestAnimationFrame(() => (refocus = false));
+            }
+
+            if (box.current && !searchingNow.current) {
                 savePosition(conversationId, box.current, top);
             }
 
-            box.current?.removeEventListener("scroll", scroll);
-            box.current?.removeEventListener("compositionstart", composition);
-            box.current?.removeEventListener("compositionend", composition);
+            previous?.removeEventListener("scroll", scroll);
+            previous?.removeEventListener("compositionstart", composition);
+            previous?.removeEventListener("compositionend", composition);
             box.current = element;
             following = true;
             top = 0;
@@ -566,25 +445,36 @@ export function Composer({ focusOnOpen = true }) {
             // the frame, which on a phone made opening a session freeze longer. Still before the frame is painted.
             requestAnimationFrame(() => fitBox(element));
             observer.disconnect();
-            room.disconnect();
+            size.disconnect();
             width = -1;
             height = 0;
 
             if (element) {
                 // Before focus or any edit, never in a later frame that could override them.
                 restorePosition(conversationId, element);
-                element.addEventListener("scroll", scroll);
-                element.addEventListener("compositionstart", composition);
-                element.addEventListener("compositionend", composition);
-                // The keyboard can change only the padding of a one-line field.
-                observer.observe(element, { box: "border-box" });
 
-                const pane = coarse && element.closest(".pane");
-                const editor = pane && element.closest(".composer-edit");
+                if (refocus && document.activeElement === document.body && !store.state.sheet) {
+                    element.focus({ preventScroll: true });
+                }
 
-                if (editor) {
-                    room.observe(pane);
-                    room.observe(editor);
+                refocus = false;
+
+                const field = fieldOf(element);
+
+                field.addEventListener("scroll", scroll);
+
+                // Custom engines handle their own scrolling while the keyboard is open.
+                if (field === element) {
+                    field.addEventListener("compositionstart", composition);
+                    field.addEventListener("compositionend", composition);
+                    // The keyboard can change only the padding of a one-line field.
+                    observer.observe(field, { box: "border-box" });
+                }
+
+                const frame = field.closest(".composer");
+
+                if (frame) {
+                    size.observe(frame);
                 }
             }
         };
@@ -612,6 +502,9 @@ export function Composer({ focusOnOpen = true }) {
     const dock = useRef(null);
     const picker = useRef(null);
     const busy = view.live.busy;
+    const online = () => viewSynced(conversationId);
+    // The selected editor and its temporary native fallback can edit, but not send from a preview.
+    const canRequest = () => online() || (!box.current?.field && !editorSelected());
     const agent = view.agent;
     // The message on its way from here (`onTheWay`): the box holds it, read only, until it went.
     const going = onTheWay.get(conversationId);
@@ -649,9 +542,9 @@ export function Composer({ focusOnOpen = true }) {
 
         return () => clearTimeout(timer);
     }, [interrupting]);
-    // A cached box can render before /api/me and run its effects after it. Its empty
-    // file list is not a removal. Only save files drawn for the current person.
-    useEffect(() => {
+    // Save the files with the render that shows them. A workspace switch can replace this box
+    // before passive effects run. An empty box drawn before /api/me is not a removal.
+    useLayoutEffect(() => {
         if (personId !== null && personId === store.state.me?.id) {
             saveAttached(conversationId, files);
         }
@@ -691,6 +584,60 @@ export function Composer({ focusOnOpen = true }) {
     }, [conversationId]);
     // The request id kept for the box's words: a change ends the wait of what was taken back.
     const request = keptRequest(conversationId)?.requestId;
+
+    // Only a box that restored this pending request can take its receipt from another tab.
+    // Capture it at mount or sign-in, not on later renders: storage is already clear by delivery.
+    const restored = useRef(null);
+
+    useLayoutEffect(() => {
+        if (!personId || !request || sending || !receipts) {
+            return;
+        }
+
+        restored.current = request;
+
+        const received = ({ data }) => {
+            if (
+                data !== restored.current ||
+                !restored.current ||
+                store.state.me?.id !== personId ||
+                onTheWay.has(conversationId) ||
+                keptRequest(conversationId) ||
+                drafts.get(conversationId) !== ""
+            ) {
+                return;
+            }
+
+            // Refresh this untouched copy only. Do not write its old words back to storage.
+            restored.current = null;
+            setText("");
+            setCaret(0);
+            setPastes({});
+            piecesNow.current = [];
+            setPieces([]);
+            setStrips(loadStrips(conversationId));
+            setFiles((current) => {
+                const kept = loadAttached(conversationId);
+                const gone = current.filter(
+                    (file) =>
+                        file.attachment &&
+                        !kept.some((other) => other.attachment.path === file.attachment.path),
+                );
+
+                if (gone.length === 0) {
+                    return current;
+                }
+
+                forget(gone);
+
+                return [...kept, ...current.filter((file) => file.state !== "done")];
+            });
+        };
+
+        receipts.addEventListener("message", received);
+
+        return () => receipts.removeEventListener("message", received);
+    }, [conversationId, personId]);
 
     // What the person typed or attached in this box, as the last render has it: not the textarea, which an update made in
     // an effect does not change until the next render.
@@ -795,7 +742,7 @@ export function Composer({ focusOnOpen = true }) {
         const active = document.activeElement;
         const typingElsewhere =
             active instanceof HTMLElement &&
-            active !== box.current &&
+            !inField(box.current, active) &&
             (active.isContentEditable || /^(INPUT|TEXTAREA)$/.test(active.tagName));
 
         openedByAlt = null;
@@ -905,7 +852,7 @@ export function Composer({ focusOnOpen = true }) {
         recall(words, at);
         keepPieces([...piecesNow.current, ...added], conversationId, words);
         requestAnimationFrame(() => {
-            const element = box.current;
+            const element = fieldOf(box.current);
 
             // The new line under it comes into view, above the keyboard on a phone too.
             if (element) {
@@ -941,6 +888,8 @@ export function Composer({ focusOnOpen = true }) {
     const update = (value, at = value.length) => {
         const before = drafts.get(conversationId);
 
+        restored.current = null;
+
         // Each piece moves with the edit, by where it was; one the edit changed is plain text from now on, and kept as it
         // was (`removed`), so that undo, which puts its words back there, makes it a piece again.
         if (piecesNow.current.length > 0) {
@@ -960,12 +909,14 @@ export function Composer({ focusOnOpen = true }) {
             setHideCommands(false);
         }
 
-        if (value.startsWith("/")) {
-            loadTemplates();
-        }
+        if (canRequest()) {
+            if (value.startsWith("/")) {
+                loadTemplates();
+            }
 
-        // A command is not a message to Pi: no "typing to Pi" for it.
-        typing(value.trim() === "" || value.startsWith("/") ? null : "pi");
+            // A command is not a message to Pi: no "typing to Pi" for it.
+            typing(value.trim() === "" || value.startsWith("/") ? null : "pi");
+        }
     };
 
     /**
@@ -990,7 +941,7 @@ export function Composer({ focusOnOpen = true }) {
     // Ctrl+R: what was sent before that has the words in the box.
     const recalled = searching ? searchHistory(searchQuery, historyScope) : [];
     const chosenRecall = recalled[Math.min(pick, recalled.length - 1)];
-    const suggestions = hideCommands || searching ? [] : suggestCommands(text);
+    const suggestions = local || hideCommands || searching ? [] : suggestCommands(text);
     const chosen = suggestions[Math.min(pick, suggestions.length - 1)];
     const parsed = searching ? null : parseCommand(text);
     const template = parsed || searching ? null : parseTemplate(text);
@@ -1010,36 +961,68 @@ export function Composer({ focusOnOpen = true }) {
     const pasted = !searching && PASTED.test(text);
 
     PASTED.lastIndex = 0;
-    // The @path being typed at the caret, and the files that match it. Slash command names come first.
+    // The @ being typed at the caret, and what a module suggests for it. Slash command names come first.
     // The quotes of the box that are pieces: drawn under its text, and each kept whole. An @ in one is the passage's.
     const quoted = searching ? [] : piecesIn(text, pieces);
     const inQuote = quoted.some((block) => caret > block.start && caret <= block.end);
     const typed =
-        suggestions.length === 0 && !searching && !shell && !inQuote
+        suggestions.length === 0 && !searching && !shell && !inQuote && canRequest()
             ? mentionAt(text, caret)
             : null;
     const mention = typed && typed.start !== hiddenMention ? typed : null;
-    const found = mention ? suggestFiles(mention.query) : null;
-    // Saved widgets come before files: at most 3, by name.
-    const matches = [...(mention ? suggestWidgets(mention.query) : []), ...(found?.items ?? [])];
-    const chosenFile = matches[Math.min(pick, matches.length - 1)];
+    const found = useMentionRows(mention);
+    // Extensions' sources get only the words after this @, and not while ↑ shows an older message.
+    const asked = mention && browsing === null && !sending ? mention.query : "";
+    const sources = asked.trim() ? mentionSources() : [];
+    const askKey =
+        sources.length > 0
+            ? JSON.stringify([conversationId, mention.start, asked, sources.map(({ id }) => id)])
+            : "";
+    const [answers, setAnswers] = useState({ key: "", rows: [] });
+
+    useEffect(() => {
+        if (askKey) {
+            const stop = searchMentions(sources, asked, (rows) =>
+                setAnswers({ key: askKey, rows }),
+            );
+
+            return () => {
+                stop();
+                setAnswers({ key: "", rows: [] });
+            };
+        }
+    }, [askKey]);
+    // Saved widgets come first: at most 3, by name. Sources' rows go below the module's, once those are there.
+    const matches = [
+        ...(mention ? suggestWidgets(mention.query) : []),
+        ...(found?.rows ?? []),
+        ...(answers.key === askKey && !found?.loading ? answers.rows : []),
+    ];
+    const heldRow = useRef(null);
+    const rowAt = chosenIndex(matches, heldRow.current, pick);
+    const chosenRow = matches[rowAt];
     const optionCount = recalled.length || suggestions.length || matches.length;
     const optionKind = searching
         ? "history"
         : suggestions.length
           ? "slash"
           : matches.length || found?.loading
-            ? "file"
+            ? "mention"
             : null;
+    const chosenAt = optionKind === "mention" ? rowAt : Math.min(pick, optionCount - 1);
 
-    // A new mention checks the folder's list again, in the background; a hidden one shows again once it is gone.
+    useLayoutEffect(() => {
+        heldRow.current = chosenRow?.source ? chosenRow : null;
+
+        if (heldRow.current && rowAt !== pick) {
+            setPick(rowAt);
+        }
+    });
+
+    // A new mention checks the saved widgets again, in the background; a hidden one shows again once it is gone.
     useEffect(() => {
-        if (mention) {
-            loadFiles();
-
-            if (widgetsAvailable()) {
-                loadWidgets()?.catch(() => {});
-            }
+        if (mention && widgetsAvailable()) {
+            loadWidgets()?.catch(() => {});
         }
     }, [mention?.start, conversationId]);
     useEffect(() => {
@@ -1060,8 +1043,11 @@ export function Composer({ focusOnOpen = true }) {
             element.setSelectionRange(element.value.length, element.value.length);
         });
 
-    /** Run a slash command. The text goes away once it worked; attached files stay for the next message. */
-    const runCommand = async ({ command, arg }, sent) => {
+    /**
+     * Run a slash command. The text goes away once it worked, and stays when the app's own action (`own`) did nothing;
+     * attached files stay for the next message. `event`: the press that sent it.
+     */
+    const runCommand = async ({ command, arg }, sent, event) => {
         // Only an extension's command runs on the server, which finds a first run by its request id.
         const record = beginSend(
             conversationId,
@@ -1074,23 +1060,23 @@ export function Composer({ focusOnOpen = true }) {
         }
 
         const ok = await attempt(async () => {
-            await command.run(arg, record.requestId);
+            const done = await command.run(arg, record.requestId, event);
 
-            return true;
+            return !command.own || done !== false;
         });
 
         endSend(conversationId, record, Boolean(ok));
     };
 
     /**
-     * A picked file goes into the box in place of what was typed, with a space after it. A folder goes in with its "/",
-     * and its own files show next.
+     * A picked row goes into the box in place of what was typed, with a space after it. One that has more, such as a
+     * folder, goes in with no space, and its own rows show next.
      */
-    const chooseFile = (item) => {
-        const written = item.widget ? widgetMention(item.widget) : mentionText(item.path);
+    const chooseMention = (item) => {
+        const written = item.text ?? widgetMention(item.widget);
         const rest = text.slice(mention.end);
-        const space = item.dir || /^\s/.test(rest) ? "" : " ";
-        const at = mention.start + written.length + (item.dir ? 0 : 1);
+        const space = item.more || /^\s/.test(rest) ? "" : " ";
+        const at = mention.start + written.length + (item.more ? 0 : 1);
 
         edit(`${text.slice(0, mention.start)}${written}${space}${rest}`, at);
         requestAnimationFrame(() => {
@@ -1106,7 +1092,11 @@ export function Composer({ focusOnOpen = true }) {
     };
 
     /** A tapped suggestion: commands that take text, and prompt templates, fill the box; the others run at once unless `completeOnly`. */
-    const choose = (command, { completeOnly = false } = {}) => {
+    const choose = (command, event, { completeOnly = false } = {}) => {
+        if (!canRequest()) {
+            return;
+        }
+
         if (completeOnly || command.args || command.template) {
             const space = command.args || command.template ? " " : "";
 
@@ -1115,7 +1105,7 @@ export function Composer({ focusOnOpen = true }) {
         } else if (strips.length > 0 || quoted.length > 0) {
             notify("info", "A quote cannot go with a command. Remove the quotes to run it.");
         } else {
-            runCommand({ command, arg: "" }, `/${command.name}`);
+            runCommand({ command, arg: "" }, `/${command.name}`, event);
         }
     };
 
@@ -1159,6 +1149,7 @@ export function Composer({ focusOnOpen = true }) {
     }, [failed, files.length]);
 
     const canSend =
+        canRequest() &&
         store.state.me != null &&
         !sending &&
         !uploading &&
@@ -1220,8 +1211,13 @@ export function Composer({ focusOnOpen = true }) {
     };
 
     // `other`: Ctrl/⌘+Enter, which sends the other way round (Steer and Queue swap; Interrupt stays).
-    const send = async (other = false) => {
-        if (!canSend) {
+    const send = async (event, other = false) => {
+        if (
+            !canSend ||
+            !writable() ||
+            (box.current.field &&
+                (!event.isTrusted || box.current.composing || box.current.value !== text))
+        ) {
             return;
         }
 
@@ -1275,7 +1271,10 @@ export function Composer({ focusOnOpen = true }) {
                 remember(full, historyScope);
             }
 
-            return runCommand(parseCommand(full) ?? parsed, full);
+            // The session's own action is the one that showed when it was sent.
+            const shown = parsed.command.own && parsed.arg === "";
+
+            return runCommand((!shown && parseCommand(full)) || parsed, full, event);
         }
 
         if (shell) {
@@ -1306,7 +1305,7 @@ export function Composer({ focusOnOpen = true }) {
         }
 
         if (attachments.length) {
-            box.current
+            fieldOf(box.current)
                 ?.closest(".composer")
                 ?.querySelectorAll(".chip-thumb[data-upload]")
                 .forEach(rememberPreview);
@@ -1339,7 +1338,7 @@ export function Composer({ focusOnOpen = true }) {
                 }),
         );
 
-        const editor = box.current?.closest(".composer-edit");
+        const editor = fieldOf(box.current)?.closest(".composer-edit");
 
         if (ok && editor && !document.hidden) {
             setRelease({
@@ -1487,7 +1486,7 @@ export function Composer({ focusOnOpen = true }) {
      * walk up a multi-line draft stops at caret 0 without wiping the draft.
      */
     const browseHistory = (event) => {
-        const element = event.currentTarget;
+        const element = box.current;
 
         if (element.selectionStart !== element.selectionEnd) {
             return false;
@@ -1552,7 +1551,12 @@ export function Composer({ focusOnOpen = true }) {
         }
 
         // A module's key (`pocket.composerKey`) comes first: it may take any key, the box's own too.
-        const keyed = keyBox(event.currentTarget, "session", (value, start, end) => {
+        const field = box.current;
+        const keyed = keyBox(field, "session", (value, start, end) => {
+            if (visit.aborted || field !== box.current || !writable()) {
+                return;
+            }
+
             if (searching) {
                 setSearching((current) => current && { ...current, query: value });
                 setPick(0);
@@ -1560,7 +1564,11 @@ export function Composer({ focusOnOpen = true }) {
                 edit(value, start);
             }
 
-            requestAnimationFrame(() => box.current?.setSelectionRange(start, end));
+            requestAnimationFrame(() => {
+                if (field === box.current && !visit.aborted) {
+                    field.setSelectionRange(start, end);
+                }
+            });
         });
 
         if (boxKey(event, keyed)) {
@@ -1623,34 +1631,34 @@ export function Composer({ focusOnOpen = true }) {
             }
         }
 
+        // A source can still be searching when nothing else matches. Escape must also dismiss its late answer.
+        if (event.key === "Escape" && (matches.length > 0 || askKey)) {
+            event.preventDefault();
+            setHiddenMention(mention.start);
+
+            return;
+        }
+
         if (matches.length > 0) {
             const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
 
             if (move !== undefined) {
                 event.preventDefault();
-                setPick(
-                    (Math.min(pick, matches.length - 1) + move + matches.length) % matches.length,
-                );
+                heldRow.current = null;
+                setPick((rowAt + move + matches.length) % matches.length);
 
                 return;
             }
 
-            if (event.key === "Escape") {
-                event.preventDefault();
-                setHiddenMention(mention.start);
-
-                return;
-            }
-
-            // Tab completes; Enter completes too, unless the file's path is typed out already, which sends.
-            const typedOut = !chosenFile.dir && mention.query === chosenFile.path;
+            // Tab completes; Enter completes too, unless the row is typed out already, which sends.
+            const typedOut = !chosenRow.more && mention.query === chosenRow.typed;
 
             if (
                 event.key === "Tab" ||
                 (event.key === "Enter" && !event.shiftKey && !coarse && !typedOut)
             ) {
                 event.preventDefault();
-                chooseFile(chosenFile);
+                chooseMention(chosenRow);
 
                 return;
             }
@@ -1679,7 +1687,7 @@ export function Composer({ focusOnOpen = true }) {
             // Tab always completes into the box without executing; Enter executes unless still completing.
             if (event.key === "Tab") {
                 event.preventDefault();
-                choose(chosen, { completeOnly: true });
+                choose(chosen, event, { completeOnly: true });
 
                 return;
             }
@@ -1688,7 +1696,7 @@ export function Composer({ focusOnOpen = true }) {
 
             if (event.key === "Enter" && !event.shiftKey && !coarse && !typedOut) {
                 event.preventDefault();
-                choose(chosen);
+                choose(chosen, event);
 
                 return;
             }
@@ -1712,7 +1720,7 @@ export function Composer({ focusOnOpen = true }) {
 
         if (event.key === "Enter" && (chord || (!event.shiftKey && !coarse))) {
             event.preventDefault();
-            send(chord);
+            send(event, chord);
         }
     };
 
@@ -1746,6 +1754,10 @@ export function Composer({ focusOnOpen = true }) {
     };
 
     const retry = (chip) => {
+        if (!canRequest()) {
+            return;
+        }
+
         setFiles((current) =>
             current.map((each) =>
                 each.key === chip.key ? { ...each, state: "uploading", error: undefined } : each,
@@ -1755,6 +1767,12 @@ export function Composer({ focusOnOpen = true }) {
     };
 
     const addFiles = (list) => {
+        if (!canRequest()) {
+            notify("error", "Wait for this session to reconnect, then attach the files again.");
+
+            return;
+        }
+
         for (const file of list) {
             const key = uid();
             const preview = file.type.startsWith("image/") ? URL.createObjectURL(file) : null;
@@ -1790,7 +1808,7 @@ export function Composer({ focusOnOpen = true }) {
         const label = pasteLabel(n, value);
         const next = { ...pastes, [n]: value };
 
-        const element = event.currentTarget;
+        const element = box.current;
         const outside = outsidePastes(text, element.selectionStart, element.selectionEnd);
         // Like any edit, it does not write inside a quote: it goes on the line under it.
         const place = writeAt(text, outside.start, outside.end, label);
@@ -1838,7 +1856,7 @@ export function Composer({ focusOnOpen = true }) {
     };
 
     const pasteEdit = (event) => {
-        const element = event.currentTarget;
+        const element = box.current;
         const type = event.inputType ?? "";
         const deleting = type.startsWith("delete");
         let start = element.selectionStart;
@@ -1993,7 +2011,7 @@ export function Composer({ focusOnOpen = true }) {
             return;
         }
 
-        const element = event.currentTarget;
+        const element = box.current;
         const value = element.value;
         const step = quoteStep(
             value,
@@ -2064,10 +2082,10 @@ export function Composer({ focusOnOpen = true }) {
         (!collab() || (canSteer() && !(view.turns?.on && view.turns.driver !== me?.id)));
 
     useEffect(() => {
-        if (!writes) {
+        if (!writes || local) {
             dictation.stop(true);
         }
-    }, [writes]);
+    }, [writes, local]);
 
     if (unavailable !== null) {
         const archived =
@@ -2157,12 +2175,87 @@ export function Composer({ focusOnOpen = true }) {
         </footer>`;
     }
 
+    // A local update can draw the outgoing composer after navigation cleared the view, before the
+    // workspace unmounts it. Do not mount a writable layout without the selected session's view.
+    if (!local && view.conversation?.id !== conversationId) {
+        return null;
+    }
+
     const turns = view.turns;
     const blocked = collab() && turns?.on && turns.driver !== me?.id;
     const level =
         agent?.thinkingLevel && agent.thinkingLevel !== "off" && agent.reasoning
             ? agent.thinkingLevel
             : null;
+
+    // A view action may outlive this draw. Check the live session and writer before reaching the field. Inserting
+    // adds words after the selection, never deletes it, and respects both quote pieces and long-paste placeholders.
+    const authorized = () => {
+        const now = store.state;
+        const current = now.view;
+
+        return (
+            opened.current.conversationId === conversationId &&
+            opened.current.personId === personId &&
+            now.conversationId === conversationId &&
+            (current.conversation?.id === conversationId || editingLocally()) &&
+            !now.missing &&
+            me &&
+            now.me?.id === me.id &&
+            now.me.role === me.role &&
+            (!now.me.sessions || now.me.sessions.includes(conversationId)) &&
+            !now.page &&
+            !now.board &&
+            !now.family &&
+            canSteer() &&
+            (!current.turns?.on || current.turns.driver === now.me?.id) &&
+            current.workspaceUnavailable == null &&
+            worktreeReleasedOf(conversationId) === null
+        );
+    };
+
+    const editable = () => authorized() && box.current?.isConnected;
+    const writable = () => editable() && canRequest();
+
+    const viewActions = {
+        focus() {
+            if (writable()) {
+                box.current.focus({ preventScroll: true });
+            }
+        },
+        chooseModel() {
+            if (writable()) {
+                openSheet({ type: "model" });
+            }
+        },
+        insert(words) {
+            const element = box.current;
+
+            if (
+                typeof words !== "string" ||
+                !words ||
+                !writable() ||
+                searchingNow.current ||
+                onTheWay.has(conversationId) ||
+                drafts.get(conversationId) !== element.value
+            ) {
+                return;
+            }
+
+            const end = element.selectionEnd;
+            const { start } = outsidePastes(element.value, end, end);
+            const point = writeAt(element.value, start, start, words);
+
+            if (point) {
+                const value =
+                    point.text.slice(0, point.start) + words + point.text.slice(point.end);
+
+                setBrowsing(null);
+                element.focus({ preventScroll: true });
+                rewrite(value, point.start + words.length);
+            }
+        },
+    };
     const mod = APPLE ? "⌘" : "Ctrl+";
     const sendLabel = sending
         ? "Sending"
@@ -2186,10 +2279,567 @@ export function Composer({ focusOnOpen = true }) {
                 ? `Queue (Enter · ${mod}Enter to steer)`
                 : `Steer (Enter · ${mod}Enter to queue)`;
 
-    return html`<footer class="composer-wrap" data-part="composer">
+    const removeFile = (file) => {
+        if (file && !onItsWay(going?.files, file.attachment?.path)) {
+            forget([file]);
+            setFiles((current) => current.filter((each) => each.key !== file.key));
+        }
+    };
+
+    const visit = sessionVisit();
+    const editor = {
+        box,
+        setBox,
+        text,
+        files,
+        sending,
+        active: () => !visit.aborted && !searching && !browsing && authorized(),
+        writable: editable,
+        online,
+        strips,
+        dropStrip: dropStrips,
+        // A waiting message can contain expanded prompts, paths or someone else's words.
+        // Describe only its position, class and ownership. The host queue keeps its contents.
+        queue: () =>
+            inbox.map((item) =>
+                Object.freeze({
+                    mine: item.by === me.id,
+                    mode: queuedReports(item)
+                        ? "report"
+                        : item.mode === "steer" || item.mode === "followUp"
+                          ? item.mode
+                          : "note",
+                }),
+            ),
+        setMode(mode) {
+            if (
+                busy &&
+                store.state.view.live.busy &&
+                SEND_MODES.some(([value]) => value === mode)
+            ) {
+                setSendMode(mode);
+            }
+        },
+        stop() {
+            if (busy && store.state.view.live.busy) {
+                attempt(actions.abort);
+            }
+        },
+        pending: () => onTheWay.has(conversationId),
+        model: {
+            conversationId,
+            busy,
+            mode: sendMode,
+            placeholder,
+            sendLabel,
+            canSubmit: canSend && !failed,
+            touch: coarse,
+            option: optionCount ? `composer-option-${chosenAt}` : null,
+        },
+        ready: readyMentions,
+        key: onKey,
+        paste: onPaste,
+        before: onBeforeInput,
+        afterHistory,
+        caret: setCaret,
+        edit(value, at) {
+            setBrowsing(null);
+            edit(value, at);
+        },
+        attach: () => picker.current?.click(),
+        remove: (key) => removeFile(files.find((file) => file.key === key)),
+        retry(key) {
+            const file = files.find((file) => file.key === key && file.state === "failed");
+
+            if (file) {
+                retry(file);
+            }
+        },
+        send,
+    };
+
+    const nativeInput = () => html`${
+        quoted.length > 0 &&
+        html`<${QuoteLayer}
+            box=${box}
+            text=${text}
+            blocks=${quoted}
+            marked=${marked}
+            locked=${sending}
+            onRemove=${(block) => removeQuotes([block])}
+        />`
+    }
+    <textarea
+        ref=${setBox}
+        rows="1"
+        value=${boxText}
+        readonly=${sending}
+        aria-label="Message to Pi"
+        aria-autocomplete="list"
+        aria-controls=${optionCount ? "composer-options" : undefined}
+        aria-activedescendant=${optionCount ? `composer-option-${chosenAt}` : undefined}
+        placeholder=${placeholder}
+        onInput=${(event) => {
+            if (searching) {
+                setSearching(
+                    (current) => current && { ...current, query: event.currentTarget.value },
+                );
+                setPick(0);
+
+                return;
+            }
+
+            editor.edit(event.currentTarget.value, event.currentTarget.selectionStart);
+
+            if (event.inputType?.startsWith("history")) {
+                afterHistory(event.currentTarget);
+            }
+        }}
+        onBeforeInput=${onBeforeInput}
+        onKeyDown=${onKey}
+        onKeyUp=${(event) => setCaret(event.currentTarget.selectionStart)}
+        onClick=${(event) => {
+            setCaret(event.currentTarget.selectionStart);
+            setMarked(null);
+        }}
+        onFocus=${() => canRequest() && readyMentions()}
+        onPaste=${onPaste}
+        enterkeyhint=${coarse ? "enter" : "send"}
+    ></textarea>`;
+
+    // Only the adapter receives these closures. They stay behind the public zero-prop mounts.
+    const controls = {
+        Options: () => html`${
+            optionKind === "history" &&
+            html`
+              <div class="file-note">
+                  ${
+                      searchQuery.trim()
+                          ? `History · “${searchQuery.trim()}” · Enter to use · Esc for your draft`
+                          : "History · type to search · Esc for your draft"
+                  }
+              </div>
+              ${recalled.map(
+                  (each, index) => html`<button
+                      id=${`composer-option-${index}`}
+                      class=${`command ${each === chosenRecall ? "on" : ""}`}
+                      role="option"
+                      aria-selected=${each === chosenRecall}
+                      onMouseDown=${(event) => event.preventDefault()}
+                      onClick=${() => useRecall(each)}
+                  >
+                      <span class="command-description history-text">
+                          <${Marked}
+                              text=${each.replace(/\s+/g, " ")}
+                              hits=${wordHits(each.replace(/\s+/g, " "), searchQuery)}
+                          />
+                      </span>
+                  </button>`,
+              )}
+              ${
+                  recalled.length === 0 &&
+                  html`<div class="file-note">
+                      No matching messages from this browser.
+                  </div>`
+              }
+        `
+        }
+        ${
+            optionKind === "mention" &&
+            html`
+            ${matches.map(
+                (item, index) => html`<button
+                    key=${item.path}
+                    id=${`composer-option-${index}`}
+                    class=${`command file-option ${item === chosenRow ? "on" : ""}`}
+                    data-widget=${item.widget?.id}
+                    title=${item.title}
+                    role="option"
+                    aria-selected=${item === chosenRow}
+                    onMouseDown=${(event) => event.preventDefault()}
+                    onClick=${() => chooseMention(item)}
+                >
+                    <${Icon}
+                        name=${item.widget ? "widget" : (item.icon ?? "file")}
+                        path=${item.iconPath}
+                        size=${14}
+                        class="file-icon"
+                    />
+                    <span class="file-name">
+                        <${Marked} text=${item.name} hits=${item.nameHits} />
+                    </span>
+                    <span class="command-description">
+                        <${Marked} text=${item.parent} hits=${item.parentHits} />
+                    </span>
+                </button>`,
+            )}
+            ${matches.length === 0 && html`<div class="file-note">${found.loading}</div>`}
+            ${found?.note && html`<div class="file-note">${found.note}</div>`}
+        `
+        }
+        ${
+            optionKind === "slash" &&
+            html`
+            ${suggestions.map(
+                (command, index) => html`<button
+                    id=${`composer-option-${index}`}
+                    class=${`command ${command === chosen ? "on" : ""}`}
+                    role="option"
+                    aria-selected=${command === chosen}
+                    onMouseDown=${(event) => event.preventDefault()}
+                    onClick=${(event) => choose(command, event)}
+                >
+                    <span class="command-name">/${command.name}</span>
+                    ${command.args && html`<span class="command-args">${command.args}</span>`}
+                    <span class="command-description">${command.description}</span>
+                </button>`,
+            )}
+        `
+        }`,
+        Hints: () => html`${
+            browsing !== null &&
+            !searching &&
+            html`<div class="command-hint history-hint" data-part="history-hint">
+                <span class="muted">History · ↓</span>
+                ${" "}
+                <button
+                    type="button"
+                    class="link small"
+                    onMouseDown=${(event) => event.preventDefault()}
+                    onClick=${() => {
+                        const { draft, pieces: saved } = browsing;
+
+                        setBrowsing(null);
+                        recall(draft);
+                        keepPieces(saved);
+                    }}
+                >
+                    Back to draft
+                </button>
+            </div>`
+        }
+        ${
+            shell &&
+            html`<div class="command-hint">
+                <span class="command-name">${shell.context ? "!" : "!!"}</span> <span class="muted">· runs in folder · ${shell.context ? "Pi sees output (!! hides from Pi)" : "hidden from Pi"}</span>
+            </div>`
+        }
+        ${
+            dictation.listening &&
+            html`<div class="command-hint wraps muted dictation-hint" role="status">
+                <span class="listening-dot" aria-hidden="true"></span>
+                Listening. The last words can still change. The mic stops it.
+            </div>`
+        }
+        ${
+            pasted &&
+            !shell &&
+            html`<div class="command-hint muted">
+                Pasted text goes out in full where its placeholder is.
+            </div>`
+        }
+        ${
+            mentionsFiles &&
+            !mention &&
+            !searching &&
+            html`<div class="command-hint wraps">
+                <span class="muted">
+                    ${inlineFiles ? "Mentioned files go with the message." : "Pi reads the files you mention."}
+                </span>
+                ${" "}
+                <button
+                    class="link small"
+                    onMouseDown=${(event) => event.preventDefault()}
+                    onClick=${() => {
+                        localStorage.setItem(INLINE_KEY, inlineFiles ? "0" : "1");
+                        setInlineFiles(!inlineFiles);
+                    }}
+                >
+                    ${inlineFiles ? "Let Pi read them" : "Send them along"}
+                </button>
+            </div>`
+        }
+        ${
+            matches.length === 0 &&
+            !found?.loading &&
+            found?.empty &&
+            html`<div class="command-hint wraps muted" role="status">${found.empty}</div>`
+        }
+        ${
+            suggestions.length === 0 &&
+            parsed &&
+            html`<div class="command-hint">
+                <span class="command-name">/${parsed.command.name}</span>
+                ${
+                    parsed.command.args &&
+                    html` <span class="command-args">${parsed.command.args}</span>`
+                } <span class="muted">· ${parsed.command.description} · not sent to Pi</span>
+            </div>`
+        }
+        ${
+            suggestions.length === 0 &&
+            unknownCommand &&
+            html`<div class="command-hint wraps muted" role="status">
+                ${
+                    offTitle
+                        ? `${offTitle} is off, so /${unknownCommand} goes to Pi as words. ${
+                              store.state.me?.role === "owner"
+                                  ? "Turn it on in Tools → Extensions."
+                                  : "The owner can turn it on."
+                          }`
+                        : `No command /${unknownCommand}: it goes to Pi as words.`
+                }
+            </div>`
+        }
+        ${
+            suggestions.length === 0 &&
+            template &&
+            html`<div class="command-hint">
+                <span class="command-name">/${template.name}</span>
+                ${
+                    template.args && html` <span class="command-args">${template.args}</span>`
+                } <span class="muted">· ${template.skill ? "skill" : "prompt template"}</span>
+            </div>`
+        }`,
+        Editor: () => html`
+            ${
+                !local &&
+                files.length > 0 &&
+                html`<div
+                    class="files"
+                    ref=${fileList}
+                    data-no-swipe
+                    aria-busy=${uploading}
+                    onClickCapture=${(event) => {
+                        // Retry and Remove can detach the focused button before the click bubbles.
+                        if (
+                            event.detail === 0 &&
+                            event.currentTarget.contains(document.activeElement)
+                        ) {
+                            box.current?.focus({ preventScroll: true });
+                        }
+                    }}
+                >
+                    ${files.map(
+                        (file) => html`<span
+                            key=${file.key}
+                            class=${`chip ${file.preview ? "with-thumb" : ""} ${file.state === "failed" ? "failed" : ""}`}
+                            title=${file.state === "failed" ? `${file.name} did not upload: ${file.error}` : file.state === "uploading" ? `Uploading ${file.name}…` : undefined}
+                        >
+                            ${
+                                file.preview &&
+                                html`<img
+                                    class="chip-thumb"
+                                    data-upload=${file.attachment?.path}
+                                    src=${file.preview}
+                                    alt=""
+                                    onError=${() => {
+                                        // A browser that cannot decode the photo (HEIC in Chromium)
+                                        // shows the file's chip instead of a broken image.
+                                        URL.revokeObjectURL(file.preview);
+                                        setFiles((current) =>
+                                            current.map((each) =>
+                                                each.key === file.key
+                                                    ? { ...each, preview: null }
+                                                    : each,
+                                            ),
+                                        );
+                                    }}
+                                />`
+                            }
+                            ${!file.preview && html`<${Icon} name="clip" size=${13} />`}
+                            <span class="chip-name" title=${file.name}>${file.name}</span>
+                            ${
+                                file.state === "failed"
+                                    ? html`<span class="chip-failed">Failed</span>
+                                          <button
+                                              type="button"
+                                              class="link small chip-retry"
+                                              aria-label=${`Retry ${file.name}`}
+                                              onClick=${() => retry(file)}
+                                          >
+                                              Retry
+                                          </button>`
+                                    : html`<span class="chip-size muted">
+                                          <span aria-hidden=${file.state === "uploading"}>${formatBytes(file.size)}</span>
+                                          ${file.state === "uploading" && html`<${Spinner} label="Uploading" />`}
+                                      </span>`
+                            }
+                            <button
+                                class="icon-button small"
+                                aria-label=${`Remove ${file.name}`}
+                                disabled=${onItsWay(going?.files, file.attachment?.path)}
+                                onClick=${() => removeFile(file)}
+                            >
+                                <${Icon} name="close" size=${12} />
+                            </button>
+                        </span>`,
+                    )}
+                </div>`
+            }
+            ${
+                strips.length > 0 &&
+                html`<div class="quote-strips" data-no-swipe>
+                    ${strips.map(
+                        (strip, index) =>
+                            html`<div class="quote-strip" data-part="quote-strip">
+                                <${Icon} name="reply" size=${13} />
+                                <span class="quote-strip-text">${strip}</span>
+                                <button
+                                    type="button"
+                                    class="icon-button small"
+                                    aria-label="Remove the quote"
+                                    disabled=${sending}
+                                    onClick=${() => dropStrips(index)}
+                                >
+                                    <${Icon} name="close" size=${12} />
+                                </button>
+                            </div>`,
+                    )}
+                    ${
+                        strips.length > 1 &&
+                        html`<button
+                            type="button"
+                            class="link quote-strips-clear"
+                            disabled=${sending}
+                            onClick=${() => dropStrips()}
+                        >
+                            Clear quotes
+                        </button>`
+                    }
+                </div>`
+            }
+            ${
+                quoted.length > 0 &&
+                html`<div class="quote-count" data-part="quote-count">
+                    <${Icon} name="reply" size=${13} />
+                    <span>
+                        <strong>${quoted.length}</strong>
+                        ${quoted.length === 1 ? " quote" : " quotes"}
+                    </span>
+                    <span class="grow"></span>
+                    <button
+                        type="button"
+                        class="link"
+                        disabled=${sending}
+                        onPointerDown=${(event) => event.preventDefault()}
+                        onClick=${() => removeQuotes(quoted)}
+                    >
+                        ${quoted.length === 1 ? "Remove quote" : "Clear quotes"}
+                    </button>
+                </div>`
+            }
+            ${renderEditor(nativeInput, editor)}
+            <input
+                ref=${picker}
+                type="file"
+                multiple
+                hidden
+                onChange=${(event) => {
+                    if (writable()) {
+                        addFiles([...event.currentTarget.files]);
+                    }
+
+                    event.currentTarget.value = "";
+                }}
+            />`,
+        Mode: () => html`<${ModeSwitch} mode=${sendMode} onPick=${setSendMode} />`,
+        Stop: () => html`<${StopButton} allow=${writable} />`,
+        Mic: () => html`<${MicButton}
+            dictation=${dictation}
+            class="composer-mic"
+            part="composer-button"
+            disabled=${sending || local}
+        />`,
+        Send: () => html`<button
+            class=${`send-button ${canSend ? "ready" : ""} ${busy && sendMode === "interrupt" ? "interrupt" : ""} ${shell ? "run" : ""}`}
+            data-part="send-button"
+            data-state=${canSend ? "ready" : undefined}
+            aria-label=${sendLabel}
+            title=${sendTitle}
+            disabled=${!canSend}
+            onClick=${(event) => event.currentTarget.isConnected && send(event)}
+        >
+            <${Icon}
+                key=${shell ? "terminal" : "send"}
+                name=${shell ? "terminal" : "send"}
+                size=${16}
+                stroke=${shell ? 2.2 : 2.4}
+            />
+            ${sending && html`<${Spinner} />`}
+        </button>`,
+    };
+    const state = {
+        busy,
+        filled,
+        sending,
+        width: frameWidth,
+        mode: sendMode,
+        released: Boolean(released),
+        reserve: reserve ? release.height : null,
+        quoteStyle: quoteStyle === "separate" ? null : quoteStyle,
+        quoting: quoted.length > 0,
+        resting: resting && boxText === "" && !filled && !busy && !dictation.listening,
+        options: optionKind
+            ? Object.freeze({ kind: optionKind, count: optionCount, pick: chosenAt })
+            : null,
+    };
+
+    const dismiss = () => {
+        if (optionKind === "slash") {
+            setHideCommands(true);
+        } else if (optionKind === "mention") {
+            setHiddenMention(mention.start);
+        }
+    };
+
+    // Delegate field and upload events from the stable footer, not from a provider's DOM ref.
+    const inBox = (event) => event.target.closest?.(".composer")?.contains(fieldOf(box.current));
+
+    return html`<footer
+        class="composer-wrap"
+        data-part="composer"
+        onFocusIn=${(event) => {
+            if (inBox(event)) {
+                clearTimeout(rest.current);
+
+                // Not for a button, which would move from under the tap.
+                if (inField(box.current, event.target)) {
+                    setResting(false);
+                }
+            }
+        }}
+        onFocusOut=${(event) => {
+            if (inBox(event)) {
+                // Nor may the box move what the tap that leaves it lands on.
+                clearTimeout(rest.current);
+                rest.current = setTimeout(() => setResting(true), 300);
+            }
+        }}
+        onClick=${(event) => {
+            if (inBox(event) && event.target.matches(".composer, .composer-row, .files")) {
+                box.current?.focus();
+            }
+        }}
+        onDragOverCapture=${(event) => inBox(event) && event.preventDefault()}
+        onDropCapture=${(event) => {
+            if (inBox(event)) {
+                event.preventDefault();
+
+                if (writable()) {
+                    addFiles([...(event.dataTransfer?.files ?? [])]);
+                }
+            }
+        }}
+    >
         <div class="dock" data-part="dock" ref=${dock}>
-            <${TypingLine} where="pi" />
-            <${HeldBar} blocked=${blocked} onEdit=${editHeld} />
+            ${
+                !local &&
+                html`
+                    <${TypingLine} where="pi" />
+                    <${HeldBar} blocked=${blocked} onEdit=${editHeld} />
+                `
+            }
             ${
                 // How many wait: shown when the queue does not show them all (`dock.js`).
                 inbox.length > 0 &&
@@ -2306,15 +2956,20 @@ export function Composer({ focusOnOpen = true }) {
                     })}
                 </div>`
             }
-            ${collab() && html`<${DriverBar} />`}
-            <${PlanBar} blocked=${blocked} />
-            <${FolderWaitBar} />
-            <${GoalBar} />
-            <${WatchBar} />
-            <${TeamBar} />
-            <${TrustBar} />
+            ${
+                !local &&
+                html`
+                    ${collab() && html`<${DriverBar} />`}
+                    <${PlanBar} blocked=${blocked} />
+                    <${FolderWaitBar} />
+                    <${GoalBar} />
+                    <${WatchBar} />
+                    <${TeamBar} />
+                    <${TrustBar} />
+                `
+            }
         </div>
-        <${ParentSessionButton} />
+        ${!local && html`<${ParentSessionButton} />`}
         ${
             blocked
                 ? html`${
@@ -2324,509 +2979,22 @@ export function Composer({ focusOnOpen = true }) {
                           <${StopButton} />
                       </div>`
                   }`
-                : html`<div
-                    class=${`composer-edit ${released ? "released" : ""}`}
-                    style=${reserve ? { height: `${release.height}px` } : undefined}
-                >
-                <${Options}
-                    kind=${optionKind}
-                    pick=${pick}
-                    count=${optionCount}
-                    onCancel=${() => {
-                        if (optionKind === "slash") {
-                            setHideCommands(true);
-                        } else if (optionKind === "file") {
-                            setHiddenMention(mention.start);
-                        }
-                    }}
-                >
-                    ${
-                        optionKind === "history" &&
-                        html`
-                          <div class="file-note">
-                              ${
-                                  searchQuery.trim()
-                                      ? `History · “${searchQuery.trim()}” · Enter to use · Esc for your draft`
-                                      : "History · type to search · Esc for your draft"
-                              }
-                          </div>
-                          ${recalled.map(
-                              (each, index) => html`<button
-                                  id=${`composer-option-${index}`}
-                                  class=${`command ${each === chosenRecall ? "on" : ""}`}
-                                  role="option"
-                                  aria-selected=${each === chosenRecall}
-                                  onMouseDown=${(event) => event.preventDefault()}
-                                  onClick=${() => useRecall(each)}
-                              >
-                                  <span class="command-description history-text">
-                                      <${Marked}
-                                          text=${each.replace(/\s+/g, " ")}
-                                          hits=${wordHits(each.replace(/\s+/g, " "), searchQuery)}
-                                      />
-                                  </span>
-                              </button>`,
-                          )}
-                          ${
-                              recalled.length === 0 &&
-                              html`<div class="file-note">
-                                  No matching messages from this browser.
-                              </div>`
-                          }
-                    `
-                    }
-                    ${
-                        optionKind === "file" &&
-                        html`
-                        ${matches.map(
-                            (item, index) => html`<button
-                                key=${item.path}
-                                id=${`composer-option-${index}`}
-                                class=${`command file-option ${item === chosenFile ? "on" : ""}`}
-                                data-widget=${item.widget?.id}
-                                role="option"
-                                aria-selected=${item === chosenFile}
-                                onMouseDown=${(event) => event.preventDefault()}
-                                onClick=${() => chooseFile(item)}
-                            >
-                                <${Icon}
-                                    name=${item.widget ? "widget" : item.dir ? "folder" : "file"}
-                                    size=${14}
-                                    class="file-icon"
-                                />
-                                <span class="file-name">
-                                    <${Marked} text=${item.name} hits=${item.nameHits} />
-                                    ${item.dir ? "/" : ""}
-                                </span>
-                                <span class="command-description">
-                                    <${Marked} text=${item.parent} hits=${item.parentHits} />
-                                </span>
-                            </button>`,
-                        )}
-                        ${matches.length === 0 && html`<div class="file-note">Finding files…</div>`}
-                        ${
-                            found.truncated &&
-                            html`<div class="file-note">
-                                Large folder — incomplete list, favoring files nearer the project root.
-                            </div>`
-                        }
-                    `
-                    }
-                    ${
-                        optionKind === "slash" &&
-                        html`
-                        ${suggestions.map(
-                            (command, index) => html`<button
-                                id=${`composer-option-${index}`}
-                                class=${`command ${command === chosen ? "on" : ""}`}
-                                role="option"
-                                aria-selected=${command === chosen}
-                                onMouseDown=${(event) => event.preventDefault()}
-                                onClick=${() => choose(command)}
-                            >
-                                <span class="command-name">/${command.name}</span>
-                                ${
-                                    command.args &&
-                                    html`<span class="command-args">${command.args}</span>`
-                                }
-                                <span class="command-description">${command.description}</span>
-                            </button>`,
-                        )}
-                    `
-                    }
-                <//>
-                ${
-                    browsing !== null &&
-                    !searching &&
-                    html`<div class="command-hint history-hint" data-part="history-hint">
-                        <span class="muted">History · ↓</span>
-                        ${" "}
-                        <button
-                            type="button"
-                            class="link small"
-                            onMouseDown=${(event) => event.preventDefault()}
-                            onClick=${() => {
-                                const { draft, pieces: saved } = browsing;
-
-                                setBrowsing(null);
-                                recall(draft);
-                                keepPieces(saved);
-                            }}
-                        >
-                            Back to draft
-                        </button>
-                    </div>`
-                }
-                ${
-                    shell &&
-                    html`<div class="command-hint">
-                        <span class="command-name">${shell.context ? "!" : "!!"}</span> <span class="muted">· runs in folder · ${shell.context ? "Pi sees output (!! hides from Pi)" : "hidden from Pi"}</span>
-                    </div>`
-                }
-                ${
-                    dictation.listening &&
-                    html`<div class="command-hint wraps muted dictation-hint" role="status">
-                        <span class="listening-dot" aria-hidden="true"></span>
-                        Listening. The last words can still change. The mic stops it.
-                    </div>`
-                }
-                ${
-                    pasted &&
-                    !shell &&
-                    html`<div class="command-hint muted">
-                        Pasted text goes out in full where its placeholder is.
-                    </div>`
-                }
-                ${
-                    mentionsFiles &&
-                    !mention &&
-                    !searching &&
-                    html`<div class="command-hint wraps">
-                        <span class="muted">
-                            ${inlineFiles ? "Mentioned files go with the message." : "Pi reads the files you mention."}
-                        </span>
-                        ${" "}
-                        <button
-                            class="link small"
-                            onMouseDown=${(event) => event.preventDefault()}
-                            onClick=${() => {
-                                localStorage.setItem(INLINE_KEY, inlineFiles ? "0" : "1");
-                                setInlineFiles(!inlineFiles);
-                            }}
-                        >
-                            ${inlineFiles ? "Let Pi read them" : "Send them along"}
-                        </button>
-                    </div>`
-                }
-                ${
-                    mention &&
-                    matches.length === 0 &&
-                    !found.loading &&
-                    html`<div class="command-hint wraps muted" role="status">
-                        ${
-                            mention.query
-                                ? `No file matches “${mention.query}”: the @ goes as typed.`
-                                : "No files here: the @ goes as typed."
-                        }
-                    </div>`
-                }
-                ${
-                    suggestions.length === 0 &&
-                    parsed &&
-                    html`<div class="command-hint">
-                        <span class="command-name">/${parsed.command.name}</span>
-                        ${
-                            parsed.command.args &&
-                            html` <span class="command-args">${parsed.command.args}</span>`
-                        } <span class="muted">· ${parsed.command.description} · not sent to Pi</span>
-                    </div>`
-                }
-                ${
-                    suggestions.length === 0 &&
-                    unknownCommand &&
-                    html`<div class="command-hint wraps muted" role="status">
-                        ${
-                            offTitle
-                                ? `${offTitle} is off, so /${unknownCommand} goes to Pi as words. ${
-                                      store.state.me?.role === "owner"
-                                          ? "Turn it on in Tools → Extensions."
-                                          : "The owner can turn it on."
-                                  }`
-                                : `No command /${unknownCommand}: it goes to Pi as words.`
-                        }
-                    </div>`
-                }
-                ${
-                    suggestions.length === 0 &&
-                    template &&
-                    html`<div class="command-hint">
-                        <span class="command-name">/${template.name}</span>
-                        ${
-                            template.args &&
-                            html` <span class="command-args">${template.args}</span>`
-                        } <span class="muted">· ${template.skill ? "skill" : "prompt template"}</span>
-                    </div>`
-                }
-                <div
-                    class=${`composer ${busy ? "busy" : ""} ${filled ? "filled" : ""} ${sending ? "sending" : ""} ${quoted.length > 0 ? "quoting" : ""} ${resting && boxText === "" && !filled && !busy && !dictation.listening ? "resting" : ""}`}
-                    data-quote-style=${quoteStyle === "separate" ? undefined : quoteStyle}
-                    data-part="message-box"
-                    aria-busy=${sending ? "true" : undefined}
-                    onFocusIn=${(event) => {
-                        clearTimeout(rest.current);
-
-                        // Not for a button, which would move from under the tap.
-                        if (event.target === box.current) {
-                            setResting(false);
-                        }
-                    }}
-                    onFocusOut=${() => {
-                        // Nor may the box move what the tap that leaves it lands on.
-                        clearTimeout(rest.current);
-                        rest.current = setTimeout(() => setResting(true), 300);
-                    }}
-                    onClick=${(event) => {
-                        // The box is one target: a tap on its edge, around the files sent along, between its buttons,
-                        // or on Send with nothing to send (a disabled button takes no taps), goes to the text.
-                        if (
-                            event.target === event.currentTarget ||
-                            event.target.classList.contains("composer-row") ||
-                            event.target.classList.contains("files")
-                        ) {
-                            box.current?.focus();
-                        }
-                    }}
-                    onDragOver=${(event) => event.preventDefault()}
-                    onDrop=${(event) => {
-                        event.preventDefault();
-                        addFiles([...(event.dataTransfer?.files ?? [])]);
-                    }}
-                >
-                    ${
-                        files.length > 0 &&
-                        html`<div
-                            class="files"
-                            ref=${fileList}
-                            data-no-swipe
-                            aria-busy=${uploading}
-                            onClickCapture=${(event) => {
-                                // Retry and Remove can detach the focused button before the click bubbles.
-                                if (
-                                    event.detail === 0 &&
-                                    event.currentTarget.contains(document.activeElement)
-                                ) {
-                                    box.current?.focus({ preventScroll: true });
-                                }
-                            }}
-                        >
-                            ${files.map(
-                                (file) => html`<span
-                                    key=${file.key}
-                                    class=${`chip ${file.preview ? "with-thumb" : ""} ${file.state === "failed" ? "failed" : ""}`}
-                                    title=${file.state === "failed" ? `${file.name} did not upload: ${file.error}` : file.state === "uploading" ? `Uploading ${file.name}…` : undefined}
-                                >
-                                    ${
-                                        file.preview &&
-                                        html`<img
-                                            class="chip-thumb"
-                                            data-upload=${file.attachment?.path}
-                                            src=${file.preview}
-                                            alt=""
-                                            onError=${() => {
-                                                // A browser that cannot decode the photo (HEIC in Chromium)
-                                                // shows the file's chip instead of a broken image.
-                                                URL.revokeObjectURL(file.preview);
-                                                setFiles((current) =>
-                                                    current.map((each) =>
-                                                        each.key === file.key
-                                                            ? { ...each, preview: null }
-                                                            : each,
-                                                    ),
-                                                );
-                                            }}
-                                        />`
-                                    }
-                                    ${!file.preview && html`<${Icon} name="clip" size=${13} />`}
-                                    <span class="chip-name" title=${file.name}>${file.name}</span>
-                                    ${
-                                        file.state === "failed"
-                                            ? html`<span class="chip-failed">Failed</span>
-                                                  <button
-                                                      type="button"
-                                                      class="link small chip-retry"
-                                                      aria-label=${`Retry ${file.name}`}
-                                                      onClick=${() => retry(file)}
-                                                  >
-                                                      Retry
-                                                  </button>`
-                                            : html`<span class="chip-size muted">
-                                                  <span aria-hidden=${file.state === "uploading"}>${formatBytes(file.size)}</span>
-                                                  ${file.state === "uploading" && html`<${Spinner} label="Uploading" />`}
-                                              </span>`
-                                    }
-                                    <button
-                                        class="icon-button small"
-                                        aria-label=${`Remove ${file.name}`}
-                                        disabled=${onItsWay(going?.files, file.attachment?.path)}
-                                        onClick=${() => {
-                                            forget([file]);
-                                            setFiles((current) =>
-                                                current.filter((each) => each.key !== file.key),
-                                            );
-                                        }}
-                                    >
-                                        <${Icon} name="close" size=${12} />
-                                    </button>
-                                </span>`,
-                            )}
-                        </div>`
-                    }
-                    ${
-                        strips.length > 0 &&
-                        html`<div class="quote-strips" data-no-swipe>
-                            ${strips.map(
-                                (strip, index) =>
-                                    html`<div class="quote-strip" data-part="quote-strip">
-                                        <${Icon} name="reply" size=${13} />
-                                        <span class="quote-strip-text">${strip}</span>
-                                        <button
-                                            type="button"
-                                            class="icon-button small"
-                                            aria-label="Remove the quote"
-                                            disabled=${sending}
-                                            onClick=${() => dropStrips(index)}
-                                        >
-                                            <${Icon} name="close" size=${12} />
-                                        </button>
-                                    </div>`,
-                            )}
-                            ${
-                                strips.length > 1 &&
-                                html`<button
-                                    type="button"
-                                    class="link quote-strips-clear"
-                                    disabled=${sending}
-                                    onClick=${() => dropStrips()}
-                                >
-                                    Clear quotes
-                                </button>`
-                            }
-                        </div>`
-                    }
-                    ${
-                        quoted.length > 0 &&
-                        html`<div class="quote-count" data-part="quote-count">
-                            <${Icon} name="reply" size=${13} />
-                            <span>
-                                <strong>${quoted.length}</strong>
-                                ${quoted.length === 1 ? " quote" : " quotes"}
-                            </span>
-                            <span class="grow"></span>
-                            <button
-                                type="button"
-                                class="link"
-                                disabled=${sending}
-                                onPointerDown=${(event) => event.preventDefault()}
-                                onClick=${() => removeQuotes(quoted)}
-                            >
-                                ${quoted.length === 1 ? "Remove quote" : "Clear quotes"}
-                            </button>
-                        </div>`
-                    }
-                    ${
-                        quoted.length > 0 &&
-                        html`<${QuoteLayer}
-                            box=${box}
-                            text=${text}
-                            blocks=${quoted}
-                            marked=${marked}
-                            locked=${sending}
-                            onRemove=${(block) => removeQuotes([block])}
-                        />`
-                    }
-                    <textarea
-                        ref=${setBox}
-                        rows="1"
-                        value=${boxText}
-                        readonly=${sending}
-                        aria-label="Message to Pi"
-                        aria-autocomplete="list"
-                        aria-controls=${optionCount ? "composer-options" : undefined}
-                        aria-activedescendant=${
-                            optionCount
-                                ? `composer-option-${Math.min(pick, optionCount - 1)}`
-                                : undefined
-                        }
-                        placeholder=${placeholder}
-                        onInput=${(event) => {
-                            if (searching) {
-                                setSearching(
-                                    (current) =>
-                                        current && { ...current, query: event.currentTarget.value },
-                                );
-                                setPick(0);
-
-                                return;
-                            }
-
-                            setBrowsing(null);
-                            edit(event.currentTarget.value, event.currentTarget.selectionStart);
-
-                            if (event.inputType?.startsWith("history")) {
-                                afterHistory(event.currentTarget);
-                            }
-                        }}
-                        onBeforeInput=${onBeforeInput}
-                        onKeyDown=${onKey}
-                        onKeyUp=${(event) => setCaret(event.currentTarget.selectionStart)}
-                        onClick=${(event) => {
-                            setCaret(event.currentTarget.selectionStart);
-                            setMarked(null);
-                        }}
-                        onFocus=${() => loadFiles({ ifMissing: true })}
-                        onPaste=${onPaste}
-                        enterkeyhint=${coarse ? "enter" : "send"}
-                    ></textarea>
-                    <${ComposerRow}
-                        context=${{ picker, agent, level, view, dictation, busy, filled }}
-                        fits=${`${busy}|${filled}|${dictation.listening}|${sendMode}|${shortModel(agent)}|${level}|${agent?.available}`}
-                    >
-                        ${(narrow) => html`<input
-                            ref=${picker}
-                            type="file"
-                            multiple
-                            hidden
-                            onChange=${(event) => {
-                                addFiles([...event.currentTarget.files]);
-                                event.currentTarget.value = "";
-                            }}
-                        />
-                        <span class="grow"></span>
-                        ${busy && html`<${ModeSwitch} mode=${sendMode} onPick=${setSendMode} />`}
-                        ${busy && html`<${ModePick} mode=${sendMode} onPick=${setSendMode} />`}
-                        ${busy && !narrow && html`<${StopButton} />`}
-                        <${MicButton}
-                            dictation=${dictation}
-                            class="composer-mic"
-                            part="composer-button"
-                            disabled=${sending}
-                        />
-                        <button
-                            class=${`send-button ${canSend ? "ready" : ""} ${busy && sendMode === "interrupt" ? "interrupt" : ""} ${shell ? "run" : ""}`}
-                            data-part="send-button"
-                            data-state=${canSend ? "ready" : undefined}
-                            aria-label=${sendLabel}
-                            title=${sendTitle}
-                            disabled=${!canSend}
-                            onClick=${send}
-                        >
-                            <${Icon}
-                                key=${shell ? "terminal" : "send"}
-                                name=${shell ? "terminal" : "send"}
-                                size=${16}
-                                stroke=${shell ? 2.2 : 2.4}
-                            />
-                            ${sending && html`<${Spinner} />`}
-                        </button>
-                        ${busy && narrow && html`<${StopButton} />`}`}
-                    <//>
-                </div>
-            </div>`
+                : html`<${ComposerLayout}
+                      context=${{ picker, agent, level, view, dictation, writable, conversationId }}
+                      actions=${viewActions}
+                      controls=${controls}
+                      state=${state}
+                      writable=${writable}
+                      dismiss=${dismiss}
+                  />`
         }
-        <${StatusLine} />
+        ${!local && html`<${StatusLine} />`}
     </footer>`;
 }
 
-// The buttons on the left of the message box's row: the app's own items of the `composer` slot (slots.js), which a
-// person can hide and reorder in Appearance, with extensions' after them. Each gets what the box knows: its file
-// picker, the model and thinking level, and the session's view. Send, Stop, the mic, and Steer and Queue stay on the
-// right, always.
-defineItem("composer", {
-    id: "core:places",
-    label: "Places (phones)",
-    order: 100,
-    render: () => html`<${PlacesButton} />`,
-});
+// Keep the slot identities and saved order. Model and Places are drawn by the installed
+// provider. Attach is a real control, also when it moves into the overflow sheet. Plan is its module's.
+defineItem("composer", { id: "core:places", label: "Places (phones)", order: 100 });
 defineItem("composer", {
     id: "core:attach",
     label: "Attach files",
@@ -2838,71 +3006,18 @@ defineItem("composer", {
         icon: "clip",
         run: () => picker.current?.click(),
     }),
-    render: ({ picker }) =>
+    render: ({ picker, writable }) =>
         html`<button
             class="icon-button attach-button"
             data-part="composer-button"
             aria-label="Attach files"
             title="Attach files"
-            onClick=${() => picker.current?.click()}
+            onClick=${() => writable() && picker.current?.click()}
         >
             <${Icon} name="clip" size=${17} />
         </button>`,
 });
-defineItem("composer", {
-    id: "core:model",
-    label: "Model",
-    order: 300,
-    render: ({ agent, level }) =>
-        html`<button
-            class=${`model-chip ${agent?.available === false ? "warn" : ""}`}
-            data-part="model-chip"
-            aria-label=${`Model: ${modelLabel(agent)}${level ? `, thinking ${level}` : ""}${agent?.available === false ? ", unavailable" : ""}`}
-            title=${`Model and thinking: ${modelLabel(agent)}${level ? `, ${level}` : ""}${agent?.available === false ? " (unavailable)" : ""}`}
-            onClick=${() => openSheet({ type: "model" })}
-        >
-            <${Icon} name="sparkle" size=${12} class="model-spark" />
-            <span class="model-name">${shortModel(agent)}</span>
-            ${
-                agent?.available === false
-                    ? html`<span class="model-off">unavailable</span>`
-                    : level && html`<span class="model-level">${level}</span>`
-            }
-            <${Icon} name="chevron" size=${12} stroke=${2.2} class="model-caret" />
-        </button>`,
-});
-defineItem("composer", {
-    id: "core:plan",
-    label: "Plan",
-    available: planAvailable,
-    order: 400,
-    // In a box up to 480px wide, in the row's ⋯ menu (`composer-more.js`).
-    fold: 1,
-    more: ({ view }) =>
-        planShown(view) && {
-            name: "Plan",
-            icon: "plan",
-            toggle: true,
-            on: view.plan?.on === true,
-            run: () => attempt(() => actions.setPlan(!view.plan?.on)),
-        },
-    render: ({ view }) =>
-        planShown(view) &&
-        html`<button
-            class=${`plan-chip ${view.plan?.on ? "on" : ""}`}
-            data-part="composer-button plan-chip"
-            aria-pressed=${view.plan?.on === true}
-            title="Plan mode: Pi reads and proposes, and changes nothing until you approve"
-            onMouseDown=${(event) => event.preventDefault()}
-            onClick=${() => attempt(() => actions.setPlan(!view.plan?.on))}
-        >
-            Plan
-        </button>`,
-});
-
-/** Whether Plan shows in a session's message box: not in a subagent's. */
-const planShown = (view) => view.conversation?.kind !== "subagent";
-
+defineItem("composer", { id: "core:model", label: "Model", order: 300 });
 /** The browser sizes the message box to its text itself (`field-sizing` in style.css): nothing to measure. */
 const SIZES_ITSELF = globalThis.CSS?.supports?.("field-sizing", "content") ?? false;
 
@@ -2910,16 +3025,13 @@ const SIZES_ITSELF = globalThis.CSS?.supports?.("field-sizing", "content") ?? fa
  * Browsers without `field-sizing` measure the text here. CSS limits the height to the room above the keyboard.
  */
 function fitBox(element) {
-    if (!element || SIZES_ITSELF || !element.isConnected) {
+    if (!element || element.field || SIZES_ITSELF || !element.isConnected) {
         return;
     }
 
     element.style.height = "auto";
     element.style.height = `${element.scrollHeight}px`;
 }
-
-/** A model's short name for the message box: "opus 4.5" for "Claude Opus 4.5". */
-export const shortModel = (agent) => shortModelName(modelLabel(agent));
 
 function ModeSwitch({ mode, onPick }) {
     const group = useRef(null);
@@ -2938,6 +3050,57 @@ function ModeSwitch({ mode, onPick }) {
         onPick(SEND_MODES[next][0]);
         group.current.querySelectorAll("button")[next].focus({ preventScroll: true });
     };
+
+    const custom = control(
+        "mode",
+        Object.fromEntries(
+            SEND_MODES.map(([value, label, tip]) => [
+                label,
+                html`<button
+                    type="button"
+                    role="radio"
+                    aria-checked=${mode === value}
+                    tabindex=${mode === value ? 0 : -1}
+                    class=${`button small ${mode === value ? "on" : ""} ${value === "interrupt" ? "interrupt" : ""}`}
+                    title=${tip}
+                    data-mode=${value}
+                    onMouseDown=${(event) => event.preventDefault()}
+                    onClick=${() => onPick(value)}
+                >${label}</button>`,
+            ]),
+        ),
+        { mode, optional: { Label: "Send as" } },
+    );
+
+    if (custom) {
+        return html`<div
+            ...${custom.props}
+            ref=${group}
+            role="radiogroup"
+            aria-label="Send as"
+            data-part="composer-button"
+            onKeyDown=${(event) => {
+                if (!event.isTrusted || !/^Arrow(Left|Right|Up|Down)$/.test(event.key)) {
+                    return;
+                }
+
+                const buttons = [...group.current.querySelectorAll("button")];
+                const step = /^Arrow(Left|Up)$/.test(event.key) ? -1 : 1;
+                const next =
+                    buttons[
+                        (buttons.indexOf(event.target) + step + buttons.length) % buttons.length
+                    ];
+                const entry = SEND_MODES.find(([value]) => value === next.dataset.mode);
+
+                event.preventDefault();
+
+                if (entry) {
+                    onPick(entry[0]);
+                    next.focus({ preventScroll: true });
+                }
+            }}
+        >${custom.body}</div>`;
+    }
 
     return html`<div
         ref=${group}
@@ -2961,47 +3124,23 @@ function ModeSwitch({ mode, onPick }) {
                 ${label}
             </button>`,
         )}
-    </div>`;
+    </div>
+    <${ModePick} mode=${mode} onPick=${onPick} />`;
 }
 
 /** Stop the run: a square in the failure color. */
-function StopButton() {
+function StopButton({ allow = () => true }) {
+    const icon = html`<span class="stop-square" aria-hidden="true"></span>`;
+    const custom = control("stop", { Label: "Stop" }, { optional: { Icon: icon } });
+
     return html`<button
+        ...${decisionProps(custom, "stop")}
         class="stop-button"
         data-part="composer-button stop-button"
         aria-label="Stop"
         title="Stop (Esc twice). Queued messages are held until someone sends them"
-        onClick=${() => attempt(actions.abort)}
+        onClick=${(event) => event.currentTarget.isConnected && allow() && attempt(actions.abort)}
     >
-        <span class="stop-square" aria-hidden="true"></span>
-    </button>`;
-}
-
-/**
- * Phones: the session's places (Files, Changes, the browser…) from beside the message box, where a thumb reaches; the
- * top bar's buttons are a stretch with one hand. A dot when the chat has news or a page is open.
- */
-function PlacesButton() {
-    const { browser } = store.state;
-    const names = [
-        ...(filesAvailable() ? ["Files", "Changes"] : []),
-        ...(browserAvailable() ? ["Browser"] : []),
-    ];
-    const news =
-        (collab() && chatUnread() > 0) ||
-        (browserAvailable() &&
-            browser?.open &&
-            browser.url !== "" &&
-            browser.url !== "about:blank");
-
-    return html`<button
-        class="icon-button places-button badge-host"
-        data-part="composer-button"
-        aria-label=${names.length > 0 ? `Places: ${names.join(", ")}, and more` : "Places"}
-        title="Places (or swipe up here)"
-        onClick=${() => openSheet({ type: "places" })}
-    >
-        <${Icon} name="grid" />
-        ${news && html`<span class="browser-dot" aria-hidden="true"></span>`}
+        ${custom?.body ?? icon}
     </button>`;
 }

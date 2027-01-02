@@ -1,8 +1,9 @@
 // Phone notifications: this device subscribes to the server's pushes, and each person picks what they hear about.
 import { useEffect, useState } from "preact/hooks";
 import { isNetworkError, NETWORK_ERROR_MESSAGE } from "./api-client.js";
-import { delegationOn } from "./features.js";
+import { delegationOn } from "./delegation.js";
 import { callHost, hostCan } from "./host.js";
+import { replaces, screenRows } from "./screen-view.js";
 import { api, attempt, closeSheet, notify, sessionUnread } from "./store.js";
 import { html, Loader, Sheet, Switch } from "./ui.js";
 
@@ -329,19 +330,16 @@ export function NotificationsSheet() {
             notify("info", "Test notification sent.");
         });
 
-    return html`<${Sheet}
-        title="Notifications"
-        onClose=${closeSheet}
-        className="notifications-sheet"
-        size="form"
-    >
-        ${problem && html`<div class="error-box small">${problem}</div>`}
-        ${
-            loadError
-                ? html`<${NotificationsUnread} error=${loadError} onRetry=${load} />`
-                : checking
-                  ? html`<${Loader} label="Checking this device" />`
-                  : html`<div class="sheet-list">
+    const ready = !loadError && !checking;
+    const status = html`${problem && html`<div class="error-box small">${problem}</div>`}
+    ${
+        loadError
+            ? html`<${NotificationsUnread} error=${loadError} onRetry=${load} />`
+            : checking && html`<${Loader} label="Checking this device" />`
+    }`;
+    const device =
+        ready &&
+        html`<div class="sheet-list">
                     <div class="extension dialog-setting">
                         <div class="extension-main">
                             <div class="extension-title">This device</div>
@@ -371,8 +369,10 @@ export function NotificationsSheet() {
                     html`<div class="error-box small" role="alert" data-part="notifications-failed">
                         Could not turn on notifications for this device. ${failed}
                     </div>`
-                }
-                <div class="group-title">Notify me about</div>
+                }`;
+    const kinds =
+        ready &&
+        html`<div class="group-title">Notify me about</div>
                 ${
                     !on &&
                     !(info.devices > 0) &&
@@ -396,13 +396,55 @@ export function NotificationsSheet() {
                             </div>
                         </div>`,
                     )}
-                </div>
-                ${
+                </div>`;
+
+    const custom = replaces("notifications");
+
+    const replace = () => {
+        const rows = screenRows(
+            "kind",
+            ready ? KINDS.filter(([, , , comes]) => comes?.() ?? true) : [],
+            ([id, label, hint]) => ({
+                id,
+                label,
+                hint,
+                on: Boolean(info.prefs[id]),
+            }),
+        );
+
+        return {
+            model: { enabled: on, ready, kinds: rows.list },
+            actions: {
+                test: () => ready && on && test(),
+                toggle(id) {
+                    const row = rows.find(id);
+
+                    if (row && (row[3]?.() ?? true)) {
+                        setPref(id, !info.prefs[id]);
+                    }
+                },
+            },
+        };
+    };
+
+    return html`<${Sheet}
+        title="Notifications"
+        replace=${replace}
+        onClose=${closeSheet}
+        className="notifications-sheet"
+        size="form"
+        sections=${[
+            [custom ? null : "Status", (problem || !ready) && status],
+            [custom ? null : "Device", device],
+            ["Kinds", kinds],
+            [
+                "Test",
+                ready &&
                     on &&
                     html`<button class="button wide" onClick=${test}>
                         Send a test notification
-                    </button>`
-                }`
-        }
-    <//>`;
+                    </button>`,
+            ],
+        ]}
+    />`;
 }

@@ -14,7 +14,7 @@ const ROOT = new URL("..", import.meta.url).href;
 export const needed = fileURLToPath(ROOT).split(sep).includes("node_modules");
 
 /** Node's stripper, without the warning that it is experimental above the launcher's panel at every start. */
-function strip(source) {
+export function strip(source) {
     const warn = process.emitWarning;
 
     process.emitWarning = (warning, ...rest) => {

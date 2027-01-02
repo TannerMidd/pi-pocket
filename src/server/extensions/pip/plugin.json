@@ -1,0 +1,25 @@
+{
+    "title": "PiP",
+    "order": 200,
+    "default": "on-in-old-profiles",
+    "tools": [
+        "sessions",
+        "session_read",
+        "session_start",
+        "session_send",
+        "session_follow",
+        "session_stop",
+        "session_archive",
+        "session_schedule",
+        "approvals",
+        "repo_watch",
+        "session_watch_pr"
+    ],
+    "commands": ["pip"],
+    "library": {
+        "group": "Communication",
+        "icon": "pip",
+        "line": "Follow work with your personal assistant.",
+        "order": 140
+    }
+}

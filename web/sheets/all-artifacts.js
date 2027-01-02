@@ -1,65 +1,125 @@
-// Every artifact in every session, one row each, with the number of its current (latest) version.
-import { folderColor } from "../avatar.js";
+// The lists share one public place. Only this boundary sees sessions' paths and the real sheet targets.
 import { useEffect, useState } from "preact/hooks";
-import { api, closeSheet, navigate, notify, store } from "../store.js";
+import { folderColor } from "../avatar.js";
+import { shownArtifacts } from "../artifact-service.js";
+import { featureOn } from "../store-state.js";
+import { api, closeSheet, navigate, notify, openSheet, store } from "../store.js";
 import { formatBytes, html, Icon, Loader, Sheet, timeAgo } from "../ui.js";
+import { renderView } from "../views.js";
 
-/** The entries (newest first) in groups by session, in the order the sessions first appear. */
-function bySession(entries) {
-    const groups = new Map();
+export function ArtifactRows({ all = false, entries, failed, remove }) {
+    const { conversationId, me, sheet } = store.state;
+    const parts = {};
+    const targets = new Map();
+    const colors = new Map();
+    const items = [];
 
-    for (const entry of entries) {
-        const group = groups.get(entry.session) ?? {
-            session: entry.session,
-            title: entry.sessionTitle,
-            entries: [],
-        };
+    for (const entry of entries ?? []) {
+        const { id, title, type } = entry;
+        const session = all ? entry.session : conversationId;
 
-        group.entries.push(entry);
-        groups.set(entry.session, group);
+        if (all && !colors.has(session)) {
+            const cwd = store.state.sessions.find((each) => each.id === session)?.cwd;
+
+            colors.set(session, folderColor(cwd));
+        }
+
+        // The overview gives only the current version. The session sheet has all of them.
+        for (const row of all ? [entry] : [...entry.versions].reverse()) {
+            const version = all ? entry.current : row.version;
+            const key = `${session}:${id}:${version}`;
+            const at = all ? entry.updatedAt : row.createdAt;
+
+            targets.set(key, { session, id, version });
+            items.push(
+                Object.freeze({
+                    key,
+                    session,
+                    id,
+                    title,
+                    type,
+                    version,
+                    at,
+                    versions: all ? entry.versions : entry.versions.length,
+                    kind: entry.kind ?? type,
+                    sessionTitle: all ? entry.sessionTitle : undefined,
+                    color: colors.get(session),
+                    size: formatBytes(row.size),
+                    age: timeAgo(at),
+                }),
+            );
+
+            if (remove) {
+                parts[`delete:${key}`] = () => html`<button
+                    class="icon-button artifact-delete"
+                    title="Delete this artifact"
+                    aria-label=${`Delete ${title}`}
+                    onClick=${() => {
+                        if (
+                            me?.id === store.state.me?.id &&
+                            me?.role === store.state.me?.role &&
+                            store.state.sheet === sheet &&
+                            shownArtifacts(store.state)?.includes(entry)
+                        ) {
+                            remove(entry);
+                        }
+                    }}
+                >
+                    <${Icon} name="trash" size=${16} />
+                </button>`;
+            }
+        }
     }
 
-    return [...groups.values()];
-}
+    const open = (key) => {
+        const row = targets.get(key);
 
-/** One session's artifacts, in a frame of its own: a header with the session, then a row for each. */
-function Group({ group, open }) {
-    const cwd = store.state.sessions.find((entry) => entry.id === group.session)?.cwd;
-    const title = group.title || `Session ${group.session}`;
+        if (
+            !row ||
+            store.state.sheet !== sheet ||
+            !me ||
+            me.id !== store.state.me?.id ||
+            me.role !== store.state.me.role ||
+            conversationId !== store.state.conversationId ||
+            (store.state.me.sessions && !store.state.me.sessions.includes(row.session))
+        ) {
+            return;
+        }
 
-    return html`<div class="overview-group">
-        <div class="overview-head">
-            <span
-                class="folder-mark"
-                style=${`--folder:${folderColor(cwd)}`}
-                aria-hidden="true"
-            ></span>
-            <span class="grow overview-session">${title}</span>
-            <span class="muted small">${group.entries.length}</span>
-        </div>
-        ${group.entries.map((entry) => {
-            const about = `${entry.kind ?? entry.type} · ${formatBytes(entry.size)} · ${timeAgo(entry.updatedAt)}`;
+        const viewer = { type: "viewer", id: row.id, version: row.version };
 
-            return html`<button
-                class="overview-row dialog-row"
-                key=${entry.id}
-                onClick=${() => open(entry)}
-            >
-                <${Icon} name="artifact" size=${16} />
-                <span class="overview-main">
-                    <span class="overview-title">${entry.title}</span>
-                    <span class="muted small mono">${about}</span>
-                </span>
-                <span
-                    class="overview-version"
-                    title=${`Current version: ${entry.current}, of ${entry.versions}`}
-                >
-                    v${entry.current}
-                    ${entry.versions > 1 && html`<span class="muted"> / ${entry.versions}</span>`}
-                </span>
-            </button>`;
-        })}
-    </div>`;
+        if (all) {
+            closeSheet();
+            navigate(row.session, { sheet: viewer });
+        } else if (row.session === store.state.conversationId) {
+            openSheet(viewer);
+        }
+    };
+
+    if (failed) {
+        parts.Error = () => html`<p class="warn">${failed}</p>`;
+    }
+
+    const model = {
+        all,
+        available: featureOn("artifacts"),
+        conversationId,
+        items: Object.freeze(items),
+        loading: !entries && !failed,
+    };
+    const plain = () =>
+        parts.Error?.() ??
+        (model.loading
+            ? html`<${Loader} label="Looking" />`
+            : items.length === 0
+              ? html`<p class="muted">No artifacts yet.</p>`
+              : items.map(
+                    (row) => html`<button class="dialog-row" onClick=${() => open(row.key)}>
+                ${row.title} · v${row.version}
+            </button>`,
+                ));
+
+    return renderView("core:artifacts", plain, () => ({ model, actions: { open }, parts }));
 }
 
 /** All artifacts, across sessions: a tap opens the current version in its session. */
@@ -85,24 +145,7 @@ export function AllArtifactsSheet() {
         };
     }, []);
 
-    const open = (entry) => {
-        closeSheet();
-        navigate(entry.session, {
-            sheet: { type: "viewer", id: entry.id, version: entry.current },
-        });
-    };
-
     return html`<${Sheet} title="All artifacts" onClose=${closeSheet} wide=${true} size="list">
-        ${entries === null && failed === null && html`<${Loader} label="Looking" />`}
-        ${failed !== null && html`<p class="warn">${failed}</p>`}
-        ${
-            entries?.length === 0 &&
-            html`<p class="muted">
-                No artifacts yet. Ask Pi to create a chart, demo, or page.
-            </p>`
-        }
-        ${bySession(entries ?? []).map(
-            (group) => html`<${Group} key=${group.session} group=${group} open=${open} />`,
-        )}
+        <${ArtifactRows} all=${true} entries=${entries} failed=${failed} />
     <//>`;
 }

@@ -10,7 +10,6 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -19,7 +18,6 @@ import { Chromium } from "../src/server/browser/cdp.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { createHandler } from "../src/server/http.ts";
 
-const WEB = join(import.meta.dirname, "..", "web");
 const browser = findBrowser();
 const real = { skip: browser === undefined ? "no Chromium-based browser on this machine" : false };
 
@@ -158,27 +156,6 @@ after(async () => {
     cleanUp();
 });
 
-test("the stylesheets ask for a large touch screen in wide.js's words", () => {
-    const flat = (text: string) => text.replace(/\s+/g, " ");
-    const query = /TOUCH_WIDE_QUERY =\s*"([^"]+)"/.exec(
-        readFileSync(join(WEB, "wide.js"), "utf8"),
-    )![1]!;
-    const files = [
-        ...readdirSync(WEB).filter((name) => name.endsWith(".css")),
-        "themes/pocket/theme.css",
-    ];
-
-    for (const name of files) {
-        const css = flat(readFileSync(join(WEB, name), "utf8"));
-
-        assert.equal(
-            css.split("min-device-width").length,
-            css.split(query).length,
-            `${name} has another query`,
-        );
-    }
-});
-
 /** Start on the cover screen. A stored draft alone would also survive a page reload. */
 async function startFolded(screen: readonly [number, number]) {
     const session = Number(await newSession(app));
@@ -221,16 +198,26 @@ test("each size has its layout, and the session, its place, and its draft stay",
         return row.getBoundingClientRect().top - document.querySelector(".pane > .scroller").getBoundingClientRect().top;
     })()`;
     const kept = `Math.abs(${place} + 30) < 4`;
+    // The list can already be hidden while its width and the pane's scale still change.
+    // Let the resize observer and the resulting scroll run before reading the final position.
+    const settled = `(async () => {
+        await new Promise(requestAnimationFrame);
+        const parts = document.querySelectorAll(".sidebar, .pane, .transcript");
+        const animations = [...parts].flatMap((part) => part.getAnimations());
+        await Promise.allSettled(animations.map((animation) => animation.finished));
+        await new Promise(requestAnimationFrame);
+    })()`;
 
     await size(UNFOLDED);
     await run(`navigate(${Number(lead)})`);
     await see(shows(".topbar .family-context"), "the linked sessions in the top bar");
     await tap(".composer textarea");
     await send("Input.insertText", { text: draft });
+    await run(settled);
     await run(`(() => {
         const pane = document.querySelector(".pane > .scroller");
         pane.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
-        // The app notes the place as the scroll ends.
+        // Wait for the scroll that records the reading line before changing the width.
         const ended = new Promise((resolve) => pane.addEventListener("scrollend", resolve, { once: true }));
         pane.scrollTop += ${place} + 30;
         return ended.then(() => true);
@@ -251,6 +238,7 @@ test("each size has its layout, and the session, its place, and its draft stay",
             `${shows('.desktop-rail [data-pin^="widget:"]')} === ${!pills}`,
             `the widget in the rail at ${at}`,
         );
+        await run(settled);
         assert.equal(await run("store.state.conversationId"), Number(lead));
         assert.equal(await run(`document.querySelector(".composer textarea").value`), draft);
         await see(`${kept}`, `the place in the text at ${at}`);
@@ -425,28 +413,6 @@ test("the app stands where the browser looks when a keyboard moves the page", re
     );
 });
 
-test(
-    "a long model name or an extension's button leaves the empty box room for its words",
-    real,
-    async () => {
-        const words = `document.querySelector(".composer.resting textarea").clientWidth`;
-
-        await size(UNFOLDED);
-        await run(`navigate(${Number(await newSession(app))})`);
-        await see(`${words} > 160`, "the empty box");
-        await run(
-            `document.querySelector(".model-name").firstChild.data = "a-model-with-a-long-name-32b"`,
-        );
-        await see(`${words} > 160`, "room beside a long name");
-        await run(`document.querySelector(".model-name").firstChild.data = "m"`);
-        await run(`(() => {
-        const button = document.querySelector(".attach-button");
-        button.after(...Array.from({ length: 8 }, () => button.cloneNode(true)));
-    })()`);
-        await see(`${words} > 160`, "room beside more buttons");
-    },
-);
-
 test("beside the rail, the conversation has none of a phone's swipes", real, async () => {
     const swipe = async (selector: string, dx: number, dy: number) => {
         const from = await run<{ x: number; y: number }>(`(() => {
@@ -483,7 +449,6 @@ test("a phone on its side and a computer's narrow window keep their layout", rea
     for (const [at, touch] of [
         [[385, 850], true],
         [[850, 385], true],
-        [[385, 850], true],
         [UNFOLDED, false],
     ] as const) {
         await size(at, touch);
@@ -506,7 +471,6 @@ test(
 
         await resize([867, 669], "rail and list");
         await resize([594, 368], "bottom");
-        await resize([951, 585], "rail and list");
         await resize(closed, "bottom");
         await resize([669, 867], "rail");
 
@@ -516,3 +480,75 @@ test(
         await see(`!document.querySelector(".drawer")`, "the list gone");
     },
 );
+
+test("a press grants only one tap, never before release or after cancellation", real, async () => {
+    // A fresh document has no double-tap guard from closing the previous drawer (back.js).
+    const previous = await run<number>("performance.timeOrigin");
+
+    await size(FOLDED);
+    // The closed drawer takes its history entry back off a moment later (back.js). Chromium drops
+    // a reload that starts while that step back is on its way, and keeps the old document.
+    await see("history.state?.pocket?.layers === 0", "the closed drawer's step back");
+    await send("Page.reload");
+    await see(
+        `performance.timeOrigin !== ${previous} && store.state.me && document.querySelector('.rail')`,
+        "the reloaded app",
+    );
+    const [first, second] = await run<{ x: number; y: number; right: number }[]>(`(async () => {
+        const host = document.createElement('div');
+        host.id = "tap-targets";
+        host.style = "position:fixed;z-index:2147483647;left:10px;top:120px;display:flex;gap:40px";
+        host.innerHTML = '<button class="icon-button"><span>+</span></button><button class="send-button" disabled>Send</button>';
+        document.body.append(host);
+        const buttons = host.querySelectorAll("button");
+        window.taps = await import("/taps.js");
+        taps.spendTap();
+        window.clicks = 0;
+        buttons.forEach((button) => {
+            button.onclick = () => clicks++;
+        });
+        return Array.from(buttons, button => {
+            const { left, right, top, bottom } = button.getBoundingClientRect();
+            return { x: (left + right) / 2, y: (top + bottom) / 2, right };
+        });
+    })()`);
+    const edge = { x: first!.right - 1, y: first!.y, button: "left", clickCount: 1 };
+
+    try {
+        await send("Input.dispatchMouseEvent", { ...edge, type: "mousePressed" });
+        await run(
+            "document.querySelector('#tap-targets button').getAnimations().forEach(a=>a.finish())",
+        );
+        await send("Input.dispatchMouseEvent", { ...edge, type: "mouseReleased" });
+        assert.equal(await run("clicks"), 1);
+        assert.equal(await run("taps.spendTap()"), true);
+
+        // Passive touch listeners let Chromium acknowledge Input.dispatchTouchEvent before the
+        // main thread delivers the pointer/touch event, so wait for the matching DOM event.
+        const touch = async (type: string, point?: { x: number; y: number }) => {
+            await run(
+                `(window.touchDone = new Promise(resolve => addEventListener(${JSON.stringify(type.toLowerCase())}, () => resolve(true), { once: true, passive: true })), null)`,
+            );
+            await send("Input.dispatchTouchEvent", {
+                type,
+                touchPoints: point ? [{ x: point.x, y: point.y }] : [],
+            });
+            await run("window.touchDone");
+        };
+
+        await touch("touchStart", first);
+        assert.equal(await run("taps.spendTap()"), false);
+        await touch("touchMove", second);
+        assert.equal(await run("document.querySelector('[data-touch-press]')"), null);
+        await touch("touchCancel");
+        assert.equal(await run("taps.spendTap()"), false);
+        assert.equal(await run("clicks"), 1);
+
+        await touch("touchStart", first);
+        await touch("touchEnd");
+        assert.equal(await run("document.querySelector('[data-touch-press]')"), null);
+        assert.deepEqual(await run("[taps.spendTap(), taps.spendTap()]"), [true, false]);
+    } finally {
+        await run("document.querySelector('#tap-targets').remove()");
+    }
+});

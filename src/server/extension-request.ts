@@ -7,6 +7,8 @@ import type { User } from "./config.ts";
 import { TurnsDoc } from "./docs.ts";
 import { HttpError } from "./errors.ts";
 import { mayUse } from "./extension-web.ts";
+import { inheritSharing, nativeTree, SharingDoc, treeKey } from "./sharing-docs.ts";
+import { rowId } from "./record-fields.ts";
 import type { WebAccess, WebRequest } from "./host.ts";
 
 /** Internal only: no extension can select an actor through the public host. */
@@ -38,7 +40,11 @@ export class ExtensionRequest implements RequestActor {
         return this.#stopped.signal;
     }
 
-    async createSession(request: { cwd: string; title?: string }): Promise<{ id: number }> {
+    async createSession(request: {
+        cwd: string;
+        title?: string;
+        place?: string;
+    }): Promise<{ id: number }> {
         if (this.#access !== "owner" || this.current().role !== "owner") {
             throw new HttpError(403, "Only the owner can start an app-wide session here.");
         }
@@ -47,10 +53,37 @@ export class ExtensionRequest implements RequestActor {
             throw new HttpError(400, "A workspace URI or folder path is required.");
         }
 
-        return this.#app.commands.createSession(this.current(), {
-            cwd: request.cwd,
-            ...(request.title === undefined ? {} : { title: request.title }),
-        });
+        const { place } = request;
+
+        return this.#app.commands.createSession(
+            this.current(),
+            {
+                cwd: request.cwd,
+                ...(request.title === undefined ? {} : { title: request.title }),
+            },
+            {
+                init: async (tx, id) => {
+                    this.current();
+
+                    if (place !== undefined) {
+                        const doc = await tx.doc(SharingDoc);
+
+                        if (
+                            place !== "private" &&
+                            (!rowId(place) || !doc.trees[treeKey(nativeTree)]?.places[place])
+                        ) {
+                            throw new HttpError(404, "No such place.");
+                        }
+
+                        doc.sessions[String(id)] = { module: nativeTree, place, direct: [] };
+                    } else if (this.#source !== undefined) {
+                        await inheritSharing(tx, this.#source, id);
+                    }
+
+                    this.current();
+                },
+            },
+        );
     }
 
     async archiveSession(id: number, archived = true): Promise<void> {

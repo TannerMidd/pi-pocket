@@ -1,0 +1,46 @@
+/* Next up, in the browser. The app's own tokens only. */
+.workbench-next {
+    min-height: 32px;
+    font-size: 13px;
+}
+
+.workbench-next button {
+    border: 0;
+    border-radius: var(--r-row, 2px);
+    background: none;
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+    text-align: start;
+}
+
+.workbench-next button:last-child {
+    color: var(--muted);
+}
+
+.workbench-next button:focus-visible {
+    outline: 2px solid var(--focus-ring, var(--accent));
+    outline-offset: -2px;
+}
+
+.workbench-next small {
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.workbench-next-none {
+    margin: 0;
+}
+
+@media (hover: hover) {
+    .workbench-next button:hover {
+        background: var(--hover, var(--card));
+        color: var(--text);
+    }
+}
+
+@media (pointer: coarse) {
+    .workbench-next {
+        min-height: 44px;
+    }
+}

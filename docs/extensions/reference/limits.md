@@ -47,8 +47,10 @@ All the numbers that limit a module, in one place. Each group links to the guide
 
 - **A file that a browser module serves:** 8 MB at most.
 - **Files that count for a new version:** the first 2000 served files, in 500 folders at most. An edit past these does not load the module again.
+- **Browser files kept in memory:** 32 MB for all modules together. Past it, Pi Pocket serves a file from disk, and only while it is unchanged. A [staged version](../customize.md#change-several-files-as-one) must fit in what is left while a tab tries it.
 - **Folders that Pi Pocket watches for edits:** the first 64. It sees an edit deeper at its next look.
 - **Calls to `pocket` in one task:** past 1000, over more than 1 s, the module stops in that browser.
+- **A page's piece of the address:** 256 UTF-16 code units, no control characters. The web app waits up to 5 seconds for an addressed page and session at arrival. [Pages with an address](../browser-modules.md#pages-with-an-address)
 - **Pages and sheets that a module opens or closes:** past 300 in 1 s, the module stops. With no task between them, it stops past 1000, or at 5 or more over more than 1 s.
 - **Redraws in a hidden tab:** by a timer of 100 ms, which the browser can make slower.
 - **Notices from `pocket.notify`:** 5 every 5 s for a module, for all its versions together. The app drops the rest.
@@ -57,7 +59,11 @@ All the numbers that limit a module, in one place. Each group links to the guide
 - **A count on a rail button:** a count past 99, and `Infinity`, shows "99+".
 - **Text on a rail button:** past 24 characters, it is cut to 23 characters and "…". A panel's badge is the same.
 - **Text of a status item:** past 40 characters, `text` and `short` are cut to 39 characters and "…".
+- **A behavior of the session menu**: up to 12 groups and 32 rows of its own, and 40 characters for a label or a title. `attentionCandidates` has no limit of its own. [Change what the session menu does](../points.md#change-what-the-session-menu-does)
+- **A rule for Find** (`data.match`): 16 parts at most, with its inner rules. A `prefix` has 1 to 24 characters. Past 12 words typed, the rest counts as one phrase. It has 1 to 3 switches, or none: an `id` of 1 to 24 small letters, digits and `-`, and a `label` of 1 to 24 characters. [Change how Find matches](../points.md#change-how-find-matches)
+- **[Command destinations](../points.md#change-command-destinations)** (`data.bindings`): 1 to 32 bindings. Screen names use the existing module and item id limits. A page with `address: true` can list 1 to 32 distinct `commandPieces`: 1 to 64 lowercase ASCII letters and separators (`-` or `/` between words). No other arguments.
 - **Swipe back on a page:** on touch screens up to 699 px wide.
+- **Live Changes list:** up to 64 [`onChanges`](pocket.md#filesservice) listeners share 1 check in a tab. Listen once per visible view.
 
 ## The session list and message boxes
 
@@ -92,6 +98,16 @@ All the numbers that limit a module, in one place. Each group links to the guide
 - **A call's label:** one line, cut to 80 characters.
 - **A call's subject:** one line, cut to 160 characters.
 - **The words of a summary:** `verb`, `noun`, and `by` are 60 characters at most each. A longer one gives the default display.
+- **A call's outcome:** one line, cut to 40 characters.
+- **What a call has before `load`:** `output` is cut in its middle past 8,000 characters, and to its last 4,000 while the tool runs. A text in `args` is cut past 1,500. `details` of 4,000 characters of JSON or more are missing, but for a `diff` (20,000) and lists named `calls`.
+
+## Mentions
+
+[`mention`](pocket.md#mention)
+
+- **Items of one search:** the first 3 show.
+- **A label:** 100 characters. **A hint:** 40. Longer ones are cut.
+- **The text of an item:** 2,000 characters. An item with a longer one does not show.
 
 ## Events
 
@@ -101,11 +117,31 @@ All the numbers that limit a module, in one place. Each group links to the guide
 - **Events that a version of a module sends:** 100 each second at most, and 1 MB of them. The rest of that second's events are dropped.
 - **A tab that falls behind:** Pi Pocket cuts it off when it is more than 8 MB behind and takes nothing for 30 s. It also cuts off a tab that is more than 128 MB behind. The tab then connects again, with no old events.
 
+## Versioned records
+
+[Versioned records](../records.md)
+
+- Up to 16 distinct managed collections per drop-in file. Per collection: at most 32 tool names, and either `services: "read"` or at most 32 named service consumers (each name 1–64 ASCII letters, digits, `_` or `-`, starting with a letter or digit). At most 32 versions and 32 fields, up to 16 indexes in each version and 64 KiB of compact UTF-8 JSON for each complete history including name, defaults, scope and grants mode (4 KiB on an adoption bridge). Set and field names start with an ASCII letter, then letters, digits, `_` or `-`. No names from `Object.prototype` or `prototype`.
+- Fields are required unless marked `optional: true`. Use strings up to 4,096 UTF-8 bytes, booleans or finite numbers other than negative zero. An enum has 1 to 32 distinct nonempty strings. A reference holds a lowercase UUID v4 in this module and scope. Each row's fields must fit in 4,096 bytes of compact UTF-8 JSON, not counting added fields equal to their migration defaults. Hidden fields count too.
+- `web.saveRecords` accepts 1 to 4 named collections in a single scope. Each alias is unique in the batch and follows the field name rules, up to 64 characters.
+- Per collection per scope: up to 1,000 rows, 8 MiB of record document JSON including grants, 1 to 1,000 changes per save. Normal HTTP body limits still apply.
+- Set `large: true` in a managed version to increase that collection's limits to 100,000 rows, 32 MiB and 10,000 changes per save from that version on. A rewrite takes all current rows in 1 change. The host still validates a whole document on a cold read or write; size for a working set that fits in memory, not for archival storage.
+- One [recovery point](../records.md#recover-records) per module per scope. Its combined payload across all saves must fit in 16 MiB of compact UTF-8 JSON, or 64 MiB if a large collection is committed in this module and scope.
+- [`pocket.onRecords`](pocket.md#onrecords): up to 64 active targets per tab. Listen once per view, not once per row.
+- `adoptRecords` is one bridge instead of managed collections. It uses the same per-collection limits. The complete history includes mode and primary kind. The original list and the sidecar must each fit the document limit. The fields limit applies to the joined row, excluding its lowercase UUID v4 id.
+- **Since 1.0.0 · Experimental: the depth feature `recordsV2`.** While it is on (the default), these limits replace the ones above. Off, the ones above apply as in 1.0.0-beta.3.
+    - At most 48 versions and 48 fields, up to 24 indexes in each version, and 128 KiB for each complete history.
+    - `web.saveRecords` accepts 1 to 8 named collections in a single scope.
+    - A query can give up to 4 named `joins` (inner or left), chained up to 3 deep, instead of one `join`.
+    - [`pocket.watchQuery`](pocket.md#watchquery): up to 32 live queries per tab.
+    - A collection that uses the wider limits cannot go back: with `recordsV2` off, and in 1.0.0-beta.3, its module does not load. Its rows stay, and it loads again with `recordsV2` on. Stay within the limits above if the collection must also work without it.
+
 ## Events, services, and settings
 
 [Events, services, and settings](../services-settings.md)
 
 - **Settings of one module:** 30 at most. A name is up to 40 characters, a label up to 80, a description up to 300, and a text value up to 4096. A choice setting has 1 to 50 choices.
+- **[Personal preferences](../services-settings.md#personal-preferences):** 30 more fields per module, with the same limits but no secrets. A person's saved choices across all modules can take up to 128 KiB of JSON.
 - **Services:** one for each module.
 - **Events:** each listener gets each event once, after the change is stored; nothing is kept for a listener added later.
 
@@ -158,7 +194,7 @@ All the numbers that limit a module, in one place. Each group links to the guide
 
 - **The index:** 4 MB at most, with 2000 entries at most.
 - **The index's `name`:** 80 characters at most. Its `repo`: 160 characters at most.
-- **An extension's files:** 50 at most, of 512 KB each at most, and 2 MB together at most.
+- **An extension's files:** 50 at most, 2 MiB together. Each file must fit in 512 KiB except browser-only `.js`, `.mjs` and `.wasm` in the declared client. WebAssembly needs a client folder. The [large bundle tier](../npm.md#bundle-a-browser-library) is for npm only.
 - **A theme's files:** 200 at most, and 16 MB together at most. `theme.json`, `colors.toml`, and `colors-light.toml`: 8 KB each at most. Its CSS: 256 KB together at most. A font or an image: 4 MB at most.
 - **A theme's `name`:** 2 to 48 characters.
 - **A file's name:** 200 characters at most, and four folders deep at most, with `<name>/` as the first folder. Each part of it is 100 characters at most.

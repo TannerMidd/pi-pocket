@@ -7,6 +7,7 @@ import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
 import { LinkedSessionCallsDoc } from "./docs.ts";
 import { HttpError } from "./errors.ts";
+import { inheritSharing } from "./sharing-docs.ts";
 import type { SessionsApi } from "./host.ts";
 import { recordOf } from "./linked-sessions.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
@@ -205,6 +206,7 @@ export class ExtensionSessions implements SessionsApi {
                     }
 
                     await this.#receipt(tx, source, made, user, token, now);
+                    await inheritSharing(tx, source, made);
                     session = made;
                 },
             },

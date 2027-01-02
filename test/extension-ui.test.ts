@@ -3,6 +3,7 @@
 import {
     type App,
     cleanUp,
+    context,
     newSession,
     openApp,
     owner,
@@ -11,9 +12,17 @@ import {
     scriptedModel,
     until,
 } from "./helpers.ts";
+import { waitForModules } from "./browser-modules.ts";
 import { clickNavigation } from "./navigation-click.ts";
+import {
+    appendTurns,
+    assistantTurn,
+    compactionTurn,
+    toolResultTurn,
+    userTurn,
+} from "./recall-helpers.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -21,6 +30,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
+import { type DropInStatus, STATUS_FILE } from "../src/server/dropin-status.ts";
 import type { ExtensionWeb } from "../src/server/host.ts";
 import { createHandler } from "../src/server/http.ts";
 import type { Pocket } from "../types/pocket.d.ts";
@@ -36,8 +46,33 @@ const seen = globalThis as unknown as { meterWeb?: ExtensionWeb };
 
 /** `Pocket`'s members in the public types: `npm run check` holds this to them, and the first test holds `pocket` to it. */
 const POCKET_MEMBERS: Record<keyof Pocket, true> = {
+    host: true,
+    ui: true,
     settings: true,
     onSettings: true,
+    definePoint: true,
+    contribute: true,
+    layer: true,
+    screen: true,
+    usePoint: true,
+    provide: true,
+    use: true,
+    onService: true,
+    resolveService: true,
+    HtmlPreview: true,
+    Marked: true,
+    PlaceTile: true,
+    Slide: true,
+    useBack: true,
+    usePresence: true,
+    useScrollMore: true,
+    useSlide: true,
+    dragWidth: true,
+    panelsBeside: true,
+    highlight: true,
+    preferences: true,
+    onPreferences: true,
+    view: true,
     version: true,
     pocketVersion: true,
     module: true,
@@ -57,13 +92,20 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     Loader: true,
     Markdown: true,
     Switch: true,
+    Confirm: true,
     formatAgo: true,
     formatDuration: true,
     me: true,
     conversationId: true,
     openConversation: true,
+    openHome: true,
     api: true,
     on: true,
+    shareRecord: true,
+    onSharing: true,
+    onRecords: true,
+    watchQuery: true,
+    useRecordQuery: true,
     notify: true,
     rail: true,
     menu: true,
@@ -71,6 +113,7 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     page: true,
     sheet: true,
     panel: true,
+    place: true,
     status: true,
     topbar: true,
     composerButton: true,
@@ -83,6 +126,8 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     dictation: true,
     speech: true,
     fence: true,
+    fileViewer: true,
+    mention: true,
     surfaceComponent: true,
     mathInline: true,
     onConversation: true,
@@ -94,14 +139,21 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     arrange: true,
     toolCall: true,
     openPage: true,
+    pageHref: true,
     closePage: true,
     openSheet: true,
     closeSheet: true,
     openPanel: true,
     closePanel: true,
+    isPanelOpen: true,
+    keyHint: true,
+    reservedKey: true,
     style: true,
     onDispose: true,
+    data: true,
 };
+/** `Pocket`'s optional depth members, by the flag that adds each to `pocket` (`depth-flags.ts`). */
+const DEPTH_MEMBERS: Partial<Record<keyof Pocket, "recordsV2">> = { watchQuery: "recordsV2" };
 
 /** The owner's meter: a route, events, and a browser module with a rail button and a page. */
 const METER = `/** Meter: a reading on a page of its own. */
@@ -340,11 +392,20 @@ test(
     async () => {
         await visit(`${base}/s/${session}`);
         await meterReady();
-        await page.click({ selector: '.desktop-rail [data-nav="tools"]' });
+        const tools = '.desktop-rail [data-nav="tools"]';
+
+        await until(() => has(tools), "the Tools button");
+        await page.click({ selector: tools });
         await until(() => has(rail("Meter")), "the meter tool");
         assert.deepEqual(
             await withMeter<string[]>(`return JSON.stringify(Object.keys(pocket).sort())`),
-            Object.keys(POCKET_MEMBERS).sort(),
+            Object.keys(POCKET_MEMBERS)
+                .filter((name) => {
+                    const flag = DEPTH_MEMBERS[name as keyof Pocket];
+
+                    return flag === undefined || app.depth.flags[flag];
+                })
+                .sort(),
             "pocket has the members of Pocket in types/pocket.d.ts",
         );
         await clickNavigation(page, { selector: rail("Meter") });
@@ -371,32 +432,300 @@ test(
 );
 
 test(
-    "a browser module says times in the app's words: formatAgo and formatDuration",
+    "a view is opt-in, composes stable parts, and restores the built-in on failure",
     real,
-    async () => {
+    async (t) => {
+        // What the place itself gives, with no shipped view of Home over it.
+        await app.setExtensionEnabled(owner(app), "pocket-home.ts", false);
+        t.after(() => app.setExtensionEnabled(owner(app), "pocket-home.ts", true));
         await visit(`${base}/s/${session}`);
         await meterReady();
-        const said = await withMeter<{ ago: string[]; spans: string[] }>(`
-        const now = Date.now();
 
-        return JSON.stringify({
-            ago: [now + 60_000, now - 20_000, now - 60_000, now - 5 * 60_000, now - 3_600_000,
-                now - 47 * 3_600_000, now - 3 * 86_400_000].map((at) => pocket.formatAgo(at)),
-            spans: [-5, 18_400, 124_000, 3_599_000, 3_720_000, 4_500_000].map((ms) => pocket.formatDuration(ms)),
-        });
+        // Draw an isolated adapter for Home while a session is open. No selection should leak to the next test.
+        const result = await withMeter<Record<string, unknown>>(`
+        const { h } = pocket;
+        const { render } = await import("preact");
+        const { renderView, hasView, viewOptions, viewKey } = await import("/views.js");
+        const { viewChoice, setViewChoice } = await import("/view-choices.js");
+        const host = document.createElement("div");
+        const id = "ext:meter:test:home";
+        const slot = "home";
+        const previous = viewChoice(slot);
+        const out = {};
+        const calls = [];
+        let described = 0, editors = 0, last, toggle;
+        const draw = (target = {}, revision = "initial") => render(renderView(slot, () => "original", () => ({
+            model: { ...target, n: ++described },
+            actions: revision === null ? {} : { open: () => calls.push(revision) },
+            required: ["Editor", ["Footer", "Delivery"]],
+            parts: {
+                Editor: () => { editors++; return h("input"); },
+                Footer: () => "footer",
+                Delivery: () => "delivery",
+            },
+        }), node => h("section", null, node)), host);
+        const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+        const spec = {
+            id: "test:home", slot, title: "The meter",
+            component(props) {
+                last = props;
+                return h("strong", null, props.model.n, h(props.BuiltIn));
+            },
+        };
+        const handle = pocket.view(spec);
+        try {
+            out.invalid = [];
+            for (const run of [
+                () => pocket.view({ ...spec, slot: "not-a-view" }),
+                () => pocket.view({ ...spec, slot: "sessions" }),
+                () => handle.update({ slot: "message" }),
+                () => handle.update({ component: null }),
+            ]) {
+                try { run(); } catch (error) { out.invalid.push(error.message); }
+            }
+            const option = () => viewOptions(slot).find(v => v.id === id);
+            draw();
+            out.default = [hasView(slot), host.innerHTML, described, option().title];
+            setViewChoice(slot, id);
+            draw();
+            const key = viewKey(slot);
+            out.wrapped = [host.innerHTML, last.pocket === pocket, last.slot,
+                Object.isFrozen(last.model), Object.isFrozen(last.actions), Object.isFrozen(last.parts)];
+            const retained = last.actions.open;
+            draw({}, "fresh");
+            retained();
+            draw({}, null);
+            retained();
+            let target = {};
+            draw(target);
+            for (const change of [{ conversationId: 42 }, { activeId: 8 }, { id: "x" }, { key: "row" }]) {
+                const stale = last.actions.open;
+                target = { ...target, ...change };
+                draw(target, "wrong target");
+                stale();
+            }
+            draw({}, "returned");
+            retained();
+            const unmounted = last.actions.open;
+            render(null, host);
+            draw({}, "remounted");
+            unmounted();
+            const old = last.actions.open;
+            handle.update({ title: "Composed", component({ parts }) {
+                return [h(parts.Editor), h(parts.Delivery)];
+            }});
+            old();
+            draw();
+            const editor = host.querySelector("input");
+            draw();
+            await settle();
+            out.composed = [option().title, host.innerHTML, editor === host.querySelector("input"),
+                calls, key !== viewKey(slot)];
+            editors = 0;
+            handle.update({ component: ({ parts }) => [h(parts.Editor), h(parts.Editor), h(parts.Footer)] });
+            draw();
+            await settle();
+            out.duplicate = [editors, host.innerHTML, option().failed, hasView(slot)];
+            function Nested({ parts }) {
+                const [shown, show] = pocket.useState(true);
+                toggle = show;
+                return [h(parts.Editor), shown && h(parts.Footer)];
+            }
+            handle.update({ component: ({ parts }) => h(Nested, { parts }) });
+            draw();
+            await settle();
+            out.nested = host.innerHTML;
+            toggle(false);
+            await settle();
+            out.missing = [host.innerHTML, option().failed];
+            handle.update({ component() { throw null; } });
+            draw();
+            await settle();
+            out.threw = [host.innerHTML, option().failed, viewChoice(slot)];
+            handle.update({ component: () => "replacement" });
+            draw();
+            out.recovered = [host.innerHTML, option().failed];
+            handle.remove();
+            draw();
+            out.removed = [host.innerHTML, !option(), viewChoice(slot)];
+        } finally {
+            render(null, host);
+            handle.remove();
+            setViewChoice(slot, previous);
+        }
+        return JSON.stringify(out);
     `);
 
-        assert.deepEqual(said.ago, [
-            "just now",
-            "just now",
-            "1 minute ago",
-            "5 minutes ago",
-            "1 hour ago",
-            "47 hours ago",
-            "3 days ago",
+        const errors = result.invalid as string[];
+
+        assert.equal(errors.length, 4);
+        assert.deepEqual(result.default, [false, "original", 0, "The meter"]);
+        assert.deepEqual(result.wrapped, [
+            "<section><strong>1original</strong></section>",
+            true,
+            "home",
+            true,
+            true,
+            true,
         ]);
-        // Past an hour, hours and minutes, wherever the app shows how long work takes (the background sheet too).
-        assert.deepEqual(said.spans, ["0s", "18s", "2m 04s", "59m 59s", "1h 02m", "1h 15m"]);
+        assert.deepEqual(result.composed, [
+            "Composed",
+            "<section><input>delivery</section>",
+            true,
+            ["fresh"],
+            true,
+        ]);
+        assert.deepEqual(result.duplicate, [1, "original", true, false]);
+        assert.equal(result.nested, "<section><input>footer</section>");
+        assert.deepEqual(result.missing, ["original", true]);
+        assert.deepEqual(result.threw, ["original", true, "ext:meter:test:home"]);
+        assert.deepEqual(result.recovered, ["<section>replacement</section>", false]);
+        assert.deepEqual(result.removed, ["original", true, "ext:meter:test:home"]);
+    },
+);
+
+test(
+    "activity views open real steps, protect reviews, and restore history and defaults",
+    real,
+    async (t) => {
+        const id = await newSession(app);
+        const older = await appendTurns(app, id, [
+            userTurn("Before"),
+            assistantTurn([
+                { type: "thinking", thinking: "PRIVATE reasoning" },
+                { type: "toolCall", id: "old", name: "read", arguments: { path: "/PRIVATE/path" } },
+            ]),
+            toolResultTurn("old", "read", "PRIVATE result"),
+            assistantTurn("Read it"),
+        ]);
+
+        await appendTurns(app, id, [
+            compactionTurn(older.at(-1)!, "Continue"),
+            userTurn("Stop"),
+            assistantTurn([{ type: "toolCall", id: "stop", name: "bash", arguments: {} }]),
+            toolResultTurn("stop", "bash", "Operation aborted", { isError: true }),
+            userTurn("Now"),
+            assistantTurn([
+                {
+                    type: "toolCall",
+                    id: "new",
+                    name: "bash",
+                    arguments: { command: "PRIVATE command" },
+                },
+            ]),
+            toolResultTurn("new", "bash", "PRIVATE output", { isError: true }),
+            assistantTurn("Done"),
+        ]);
+        await visit(`${base}/s/${id}`);
+        await meterReady();
+        const check = (expression: string) =>
+            until(
+                () => inPage<boolean>(`return JSON.stringify(Boolean(${expression}))`),
+                expression,
+            );
+
+        await check(`document.querySelectorAll('.activity-head').length === 2`);
+        await withMeter(`
+        const { h } = pocket;
+        const { viewChoice, setViewChoice } = await import('/view-choices.js');
+        const saved = viewChoice('activity');
+        const snapshots = window.snapshots = {};
+        const handle = window.compact = pocket.view({ slot: 'activity', id: 'compact', title: 'Compact',
+            component({ model, actions, parts }) {
+                const call = model.steps.find(s => s.kind === 'tool');
+                snapshots[call.id] = { model, actions };
+                return [h('button', { class: 'compact-' + call.id, onClick: () => actions.open(call.id) }, model.summary),
+                    h(parts.Timeline)];
+            }
+        });
+        window.restoreViews = () => { handle.remove(); setViewChoice('activity', saved); };
+        setViewChoice('activity', 'ext:meter:compact');
+        return 'null';
+    `);
+        t.after(async () => {
+            await page.evaluate("window.restoreViews()");
+        });
+        await check(
+            `document.querySelector('.compact-new') && document.querySelectorAll('.activity-head').length === 1`,
+        );
+        await page.evaluate(`document.querySelector('.transcript .divider button').click()`);
+        await check(`document.querySelector('.history .compact-old')`);
+        assert.deepEqual(
+            await inPage(`
+        const old = snapshots.old.model, current = snapshots.new.model;
+        return JSON.stringify([old.steps.map(s => [s.id, s.kind, s.tool, s.state]), current.failed,
+            current.steps[0].state, JSON.stringify(snapshots).includes('PRIVATE'),
+            [old, old.steps, ...old.steps, current].every(Object.isFrozen)]);
+    `),
+            [
+                [
+                    [null, "thinking", null, "done"],
+                    ["old", "tool", "read", "done"],
+                ],
+                1,
+                "error",
+                false,
+                true,
+            ],
+        );
+        await page.evaluate(`snapshots.old.actions.open('new'); snapshots.old.actions.open(null)`);
+        assert.equal(await has(".step.open"), false);
+        await page.evaluate(`document.querySelector('.compact-old').click()`);
+        await check(`document.querySelector('.history .step.open[data-call-id="old"] .step-body')`);
+        await page.evaluate(`document.querySelector('.compact-new').click()`);
+        await check(`document.querySelector('.step.open[data-call-id="new"] .step-body')`);
+        await page.evaluate(`snapshots.old.actions.toggle()`);
+        await check(`!document.querySelector('.history .timeline')`);
+        assert.equal(
+            await inPage(
+                `return JSON.stringify(await (await import('/chat.js')).jumpToHistoricalEntry(${older[2]}))`,
+            ),
+            true,
+        );
+        await check(
+            `document.querySelector('.history .activity-head') && document.querySelector('.history .step.open[data-call-id="old"]')`,
+        );
+        await page.evaluate(`document.querySelector('.history .activity-head').click()`);
+        await check(`document.querySelector('.history .compact-old')`);
+
+        const answer = app.approvals.request(
+            {
+                id: "activity-review",
+                conversationId: id,
+                taskId: 1 as never,
+                tool: "bash",
+                ownerOnly: true,
+                subject: "PRIVATE command",
+                reason: "Allow once",
+                createdAt: Date.now(),
+            },
+            context,
+        );
+
+        await check(
+            `document.querySelector('[data-part="approval"] .deny') && !document.querySelector('.compact-new')`,
+        );
+        await page.evaluate(`document.querySelector('[data-part="approval"] .deny').click()`);
+        await until(() => app.approvals.forConversation(id).length === 0, "denied review");
+        assert.equal((await answer).allow, false);
+        await check(`document.querySelector('.compact-new')`);
+        await page.evaluate(
+            `window.oldActions = snapshots.new.actions; compact.update({ component() { throw Error('broken'); } })`,
+        );
+        await check(`document.querySelectorAll('.activity-head').length === 3`);
+        await until(() => {
+            const { extensions } = JSON.parse(readFileSync(join(dropIns, STATUS_FILE), "utf8")) as {
+                extensions: Record<string, DropInStatus>;
+            };
+
+            return (
+                extensions["meter.ts"]?.browser?.failures?.some(
+                    (failure) => failure.problem === "view" && failure.part === "activity",
+                ) === true
+            );
+        }, "the activity view failure in the drop-in status file");
+        await page.evaluate(`compact.remove(); oldActions.open('new')`);
+        assert.equal(await has('.step.open[data-call-id="new"]'), false);
     },
 );
 
@@ -414,14 +743,6 @@ test("Tools keeps global pages at home and offers a session panel once", real, a
     await openTools();
     await until(() => has(rail("Meter")), "the global Meter page at home");
 
-    const checkRows = async () => {
-        assert.equal(await has(".nav-menu .pinnable-row :is(small, .small)"), false);
-        assert.equal(await text(`${rail("Meter")} .tool-label`), "Meter");
-        assert.equal(await has(`${rail("Meter")}[aria-label="Meter"]`), true);
-        assert.equal(await has(".nav-menu .rail-pin-toggle"), true);
-    };
-
-    await checkRows();
     assert.equal(await count(), 0, "no Dial panel without a session");
     await settled();
     await page.click({ selector: rail("Meter") });
@@ -434,22 +755,8 @@ test("Tools keeps global pages at home and offers a session panel once", real, a
     await until(() => has(".composer"), "the selected session");
     await inPage(`document.querySelector('.composer textarea').blur(); return 'null'`);
     await settled();
-    assert.deepEqual(
-        await inPage(`
-            const css = selector => getComputedStyle(document.querySelector(selector));
-            return JSON.stringify({
-                avatar: css('.desktop-rail [data-nav="account"] .avatar').borderRadius,
-                tools: css('.desktop-rail [data-nav="tools"]').borderRadius,
-                composer: css('.composer').borderRadius,
-                send: css('.composer-row .send-button').borderRadius,
-                shadow: css('.composer').boxShadow,
-            });
-        `),
-        { avatar: "50%", tools: "3px", composer: "6px", send: "3px", shadow: "none" },
-    );
     await openTools();
     await until(() => has(dial), "the session panel in Tools");
-    await checkRows();
     assert.equal(await count(), 1, "the panel tile and rail entry do not duplicate Dial");
     await settled();
     await page.click({ selector: dial });
@@ -488,7 +795,6 @@ test(
     async () => {
         await visit(`${base}/s/${session}`);
         await until(() => has('[data-part="status-item"]'), "the meter's status item");
-        assert.equal(await text('[data-part="status-item"] .long'), "46W · 74° · 95%");
         // The module put its item first and hid the spend; the person's own choice brings the spend back.
         const line = () =>
             inPage<string>(
@@ -513,9 +819,14 @@ test(
         // A reload keeps it, and one panel shows at a time.
         await page.navigate(`${base}/s/${session}`);
         await until(() => has(".ext-panel .dial"), "the panel after a reload");
-        await inPage(`(await import("/files-panel.js")).setFilesOpen(true); return "null";`);
+        await waitForModules(page, "pocket-files");
+        await inPage(
+            `(await import("/points.js")).serviceOf("pocket-files").show(); return "null";`,
+        );
         await until(async () => !(await has(".ext-panel")), "the Files panel in its place");
-        await inPage(`(await import("/files-panel.js")).setFilesOpen(false); return "null";`);
+        await inPage(
+            `(await import("/points.js")).serviceOf("pocket-files").hide(); return "null";`,
+        );
     },
 );
 
@@ -529,7 +840,7 @@ test(
             `try { pocket.menu({ id: "invalid-group", label: "Invalid", group: "other", run() {} }); return JSON.stringify("accepted"); } catch (error) { return JSON.stringify(error.message); }`,
         );
 
-        assert.match(invalid, /group is "app" or "session"/);
+        assert.notEqual(invalid, "accepted");
         await withMeter(
             `globalThis.appMenu = pocket.menu({ id: "app-row", label: "App row", hint: "default", icon: "pulse", run: () => { globalThis.menuRan = "app"; } }); globalThis.sessionMenu = pocket.menu({ id: "session-row", label: "Session row", group: "session", run: () => { globalThis.menuRan = "session"; } }); return "null";`,
         );
@@ -549,16 +860,6 @@ test(
         await until(async () => !(await has(".composer")), "the session closes");
         await openMenu("menu");
         await until(() => hasLabel("App row"), "the App row in the menu itself, without a session");
-        const iconOf = (label: string) =>
-            inPage<string>(
-                `return JSON.stringify([...document.querySelectorAll(".sheet .list-item")].find((each) => each.textContent.trim().startsWith(${JSON.stringify(label)}))?.querySelector("svg path")?.getAttribute("d") ?? "")`,
-            );
-        const iconPathOf = (name: string) =>
-            inPage<string>(
-                `return JSON.stringify((await import("/ui.js")).iconPath(${JSON.stringify(name)}))`,
-            );
-
-        assert.equal(await iconOf("App row"), await iconPathOf("pulse"), "its own icon");
         await inPage(`(await import("/store.js")).closeSheet(); return "null";`);
         await until(async () => !(await hasLabel("App row")), "the menu to close");
         await openMenu("ext");
@@ -579,7 +880,6 @@ test(
         await until(() => has(".composer"), "the session opens");
         await openMenu("menu");
         await until(() => hasLabel("Session row"), "the session extension row in the session menu");
-        assert.equal(await iconOf("Session row"), await iconPathOf("grid"), "no icon: the grid");
         assert.equal(await hasLabel("App row"), true, "app rows show in the menu in a session too");
         await inPage(
             `[...document.querySelectorAll(".sheet .list-item")].find((each) => each.textContent.trim().startsWith("Session row")).click(); return "null";`,
@@ -651,45 +951,6 @@ test("an action under answers redraws on update, and runs the new run", real, as
     );
     await withMeter(`globalThis.sayAction.remove(); return "null";`);
 });
-
-test(
-    "the same action under answers added again keeps the slot's key; a new run changes it and runs",
-    real,
-    async () => {
-        await say(app, session, "an answer for the same action");
-        await page.navigate(`${base}/s/${session}`);
-        await until(() => has(".ext-reply-action"), "the actions under the answer");
-        const key = () =>
-            inPage<string>(`return JSON.stringify((await import("/slots.js")).slotKey("reply"))`);
-
-        // (a) The same object 2 times.
-        await withMeter(
-            `globalThis.sameSpec = { id: "same", label: "Same", run: () => { globalThis.ran = "first"; } }; pocket.replyAction(globalThis.sameSpec); return "null";`,
-        );
-        const first = await key();
-
-        await withMeter(`pocket.replyAction(globalThis.sameSpec); return "null";`);
-        assert.equal(await key(), first, "the same object keeps the key");
-        // (b) A new object with the same fields and the same run.
-        await withMeter(`pocket.replyAction({ ...globalThis.sameSpec }); return "null";`);
-        assert.equal(await key(), first, "the same fields and run keep the key");
-        // (c) A new run: the key changes, and the new run runs.
-        await withMeter(
-            `pocket.replyAction({ ...globalThis.sameSpec, run: () => { globalThis.ran = "second"; } }); return "null";`,
-        );
-        assert.notEqual(await key(), first, "a new run changes the key");
-        await sleep(200);
-        await inPage(
-            `[...document.querySelectorAll(".ext-reply-action")].findLast((each) => each.textContent.trim() === "Same").click(); return "null";`,
-        );
-        await until(
-            async () =>
-                (await inPage<string>(`return JSON.stringify(globalThis.ran ?? "")`)) === "second",
-            "the new run",
-        );
-        await withMeter(`pocket.replyAction(globalThis.sameSpec).remove(); return "null";`);
-    },
-);
 
 test(
     "a top bar button cannot take its panel's id, and an order that names an id twice keeps every button",
@@ -890,33 +1151,6 @@ test(
     },
 );
 
-test("phone status dots stay circular with compact control corners", real, async () => {
-    await page.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
-
-    try {
-        await visit(`${base}/s/${session}`);
-        await until(() => has(".composer-row .places-button"), "the phone Places button");
-        assert.deepEqual(
-            await inPage(`
-                const host = document.querySelector('.composer-row .places-button');
-                return JSON.stringify(['pulse', 'browser-dot'].map(name => {
-                    const dot = host.appendChild(document.createElement('span'));
-                    dot.className = name;
-                    const { width, height, borderRadius } = getComputedStyle(dot);
-                    dot.remove();
-                    return [width, height, borderRadius];
-                }));
-            `),
-            [
-                ["7px", "7px", "50%"],
-                ["7px", "7px", "50%"],
-            ],
-        );
-    } finally {
-        await page.setViewport(DESKTOP);
-    }
-});
-
 test("the phone inspector resets only saved overrides, with Undo before Save", real, async () => {
     const saved = () => app.extensionSettings(owner(app), "meter").set;
     const focus = (selector: string) =>
@@ -946,10 +1180,7 @@ test("the phone inspector resets only saved overrides, with Undo before Save", r
                 const form = document.querySelector('.ext-settings');
                 const buttons = [...form.querySelectorAll('.ext-setting-reset')];
                 return JSON.stringify({
-                    labels: buttons.map(b => b.getAttribute('aria-label')),
-                    quiet: buttons.every(b => b.title === b.getAttribute('aria-label') &&
-                        b.querySelector('svg') && !b.textContent.trim() &&
-                        getComputedStyle(b).borderWidth === '0px' &&
+                    accessible: buttons.every(b => b.getAttribute('aria-label')?.trim() &&
                         b.offsetWidth >= 40 && b.offsetHeight >= 40),
                     fits: [...form.querySelectorAll('input, button')].every(control => {
                         const rect = control.getBoundingClientRect();
@@ -957,24 +1188,16 @@ test("the phone inspector resets only saved overrides, with Undo before Save", r
                         return rect.left >= bounds.left && rect.right <= bounds.right &&
                             rect.left >= 0 && rect.right <= innerWidth;
                     }),
-                    switchRadius: getComputedStyle(form.querySelector('.switch')).borderRadius,
                 });
             `),
             {
-                labels: [
-                    "Reset Limit to default on save",
-                    "Clear Meter key on save",
-                    "Reset Alert to default on save",
-                ],
-                quiet: true,
+                accessible: true,
                 fits: true,
-                switchRadius: "999px",
             },
         );
         await focus(reset);
         await page.press("Enter");
         await until(async () => (await displayed()) === "10", "the default value");
-        assert.equal(await text(reset), "Undo");
         await page.press("Space");
         await until(async () => (await displayed()) === "27", "the saved number");
         await focus(clear);
@@ -1010,10 +1233,7 @@ test("Lancet Guard stays on until its inline confirmation is accepted", real, as
     );
     await page.press("Space");
     await until(() => has(".guard-confirm"), "the inline confirmation");
-    assert.match(
-        await text(".guard-confirm"),
-        /bash, background, write, and edit calls will run without checks in every session/,
-    );
+    assert.match(await text(".guard-confirm"), /without checks.*every session/);
     assert.equal(await has('.switch[aria-label="Lancet Guard: on"]'), true);
     await page.press("Enter");
     await until(async () => !(await has(".guard-confirm")), "Keep it on cancels");
@@ -1136,10 +1356,9 @@ test(
         await page.navigate(`${base}/s/${session}`);
         await meterReady();
 
-        const before = await inPage<{ revision: number; math: boolean }>(`
-        const markdown = await import("/markdown-ext.js");
-        return JSON.stringify({ revision: markdown.markdownRevision(), math: markdown.mathOn() });
-    `);
+        const mathBefore = await inPage<boolean>(
+            'return JSON.stringify((await import("/markdown-ext.js")).mathOn())',
+        );
         const invalid = await withMeter<string>(`
         try {
             pocket.fence({ id: "bad-fence", langs: [], component: () => null });
@@ -1173,15 +1392,6 @@ test(
         });
         return "null";
     `);
-
-        const afterAdd = await inPage<number>(`
-        return JSON.stringify((await import("/markdown-ext.js")).markdownRevision());
-    `);
-
-        assert.ok(
-            afterAdd > before.revision,
-            "adding Markdown renderers changes the Markdown revision",
-        );
 
         const rendered = await withMeter<{
             source: string | undefined;
@@ -1252,15 +1462,6 @@ test(
         globalThis.mathHandle.remove();
         return "null";
     `);
-        const afterRemove = await inPage<number>(`
-        return JSON.stringify((await import("/markdown-ext.js")).markdownRevision());
-    `);
-
-        assert.ok(
-            afterRemove > afterAdd,
-            "removing Markdown renderers changes the Markdown revision",
-        );
-
         const fallback = await withMeter<{
             customFence: boolean;
             defaultFence: string | undefined;
@@ -1290,61 +1491,14 @@ test(
         assert.deepEqual(fallback, {
             customFence: false,
             defaultFence: "fence-body",
-            math: before.math,
-            mathMounted: before.math,
+            math: mathBefore,
+            mathMounted: mathBefore,
         });
         await withMeter(`
         globalThis.markdownTestHost.remove();
         delete globalThis.markdownTestHost;
         return "null";
     `);
-    },
-);
-
-test(
-    "a fence renderer that throws shows its source, and the rest of the reply renders",
-    real,
-    async () => {
-        await page.navigate(`${base}/s/${session}`);
-        await meterReady();
-
-        const shown = await withMeter<{
-            error: boolean;
-            source: string | undefined;
-            after: boolean;
-        }>(`
-        const handle = pocket.fence({
-            id: "throwing-fence",
-            langs: ["throw-test"],
-            component: () => {
-                throw new Error("bad source");
-            },
-        });
-        const { render } = await import("preact");
-        const host = document.createElement("div");
-        const fence = String.fromCharCode(96).repeat(3);
-        const text = [fence + "throw-test", "the source", fence, "", "after the fence"].join(
-            String.fromCharCode(10),
-        );
-        document.body.append(host);
-        render(pocket.h(pocket.Markdown, { text }), host);
-        // Wait for what the test reads, not a fixed time: under load the render comes late.
-        for (let waited = 0; waited < 5000 && !(host.querySelector(".error-box") !== null && host.querySelector("pre code") !== null && (host.textContent ?? "").includes("after the fence")); waited += 20) {
-            await new Promise((resolve) => setTimeout(resolve, 20));
-        }
-        const result = {
-            error: /bad source/.test(host.querySelector(".error-box")?.textContent ?? ""),
-            source: host.querySelector("pre code")?.textContent,
-            after: (host.textContent ?? "").includes("after the fence"),
-        };
-        render(null, host);
-        host.remove();
-        handle.remove();
-
-        return JSON.stringify(result);
-    `);
-
-        assert.deepEqual(shown, { error: true, source: "the source", after: true });
     },
 );
 

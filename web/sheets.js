@@ -10,10 +10,9 @@ import { ShareSheet } from "./share.js";
 import { AppearanceSheet } from "./sheets/appearance.js";
 import { AllArtifactsSheet } from "./sheets/all-artifacts.js";
 import { WidgetSheet } from "./sheets/widgets.js";
-import { BackgroundSheet } from "./sheets/background.js";
+import { BackgroundView, HooksView, SchedulesView } from "./automation-views.js";
 import { BranchPicker } from "./sheets/branch.js";
 import { ExtensionsContent, ExtensionsSheet } from "./sheets/extensions.js";
-import { FileSheet } from "./sheets/file.js";
 import { FindSheet } from "./sheets/find.js";
 import {
     galleryAvailable,
@@ -31,10 +30,9 @@ import { ModelPicker } from "./sheets/model.js";
 import { ModelsSheet } from "./sheets/models.js";
 import { InviteSheet, MyPhoto, PeopleSheet } from "./sheets/people.js";
 import { PlanSheet } from "./sheets/plan.js";
+import { RecordShareSheet } from "./sheets/record-share.js";
 import { AuthDialog, ProvidersSheet } from "./sheets/providers.js";
 import { UsageSheet } from "./sheets/usage.js";
-import { HooksSheet } from "./sheets/hooks.js";
-import { SchedulesSheet } from "./sheets/schedules.js";
 import { SessionSheet } from "./sheets/session.js";
 import { ShortcutsSheet } from "./sheets/shortcuts.js";
 import { SpendSheet } from "./sheets/spend.js";
@@ -49,6 +47,7 @@ import { PiSessionSheet, PiSessionsSheet, piSessionsAvailable } from "./sheets/p
 import { WorktreeSheet } from "./sheets/worktree.js";
 import { TrustSheet } from "./trust.js";
 import { addLayer, goBack, removeLayer } from "./back.js";
+import { HostLayer } from "./host-layers.js";
 import { actions, api, openSheet, signOut, store } from "./store.js";
 import {
     BOTTOM_SHEETS,
@@ -168,7 +167,11 @@ store.subscribe(({ sheet, conversationId, launcher }) => {
 // A module turned off: its sheets under the one open come out of the trail, with their steps back, so back never shows
 // one of a module that is gone. Its sheet that is open closes (`extension-ui.js`), and the whole trail with it.
 onExtensionsGone((gone) => {
-    const went = trail.filter((each) => each.sheet.type === "ext" && gone(each.sheet.module));
+    const went = trail.filter(
+        (each) =>
+            (each.sheet.type === "ext" || each.sheet.type === "record-share") &&
+            gone(each.sheet.module),
+    );
 
     for (const step of went) {
         trail.splice(trail.indexOf(step), 1);
@@ -354,7 +357,9 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
     const replaced = !activeSheet && sideOccupied && shown.current?.kind === "nav-beside";
     const [sheet, leaving] = usePresence(activeSheet, docked || replaced ? 0 : sheetExitMs());
     const lastNavSide = useRef(undefined);
-    const auth = html`<${AuthDialogHost} shown=${Boolean(store.state.auth) && sheet?.type !== "providers"} />`;
+    const auth = html`<${HostLayer} key="auth">
+        <${AuthDialogHost} shown=${Boolean(store.state.auth) && sheet?.type !== "providers"} />
+    <//>`;
 
     if (!sheet) {
         shown.current = null;
@@ -412,7 +417,7 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
         lastNavSide.current = navigationSide;
     }
 
-    return html`<div
+    const host = html`<div
         class=${`sheet-host ${leaving ? "leaving" : ""}`}
         data-swapped=${shown.current.swapped || undefined}
         data-transition=${shown.current.transition}
@@ -436,8 +441,9 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
                 <${Boundary} key=${key} reset=${sheet}>${sheetBody(sheet)}<//>
             <//>
         <//>
-    </div>
-    ${auth}`;
+    </div>`;
+
+    return html`<${HostLayer} key="sheet">${host}<//>${auth}`;
 }
 
 function sheetBody(sheet) {
@@ -576,6 +582,13 @@ function sheetBody(sheet) {
         case "ext":
             body = html`<${ExtensionSheet} sheet=${sheet} />`;
             break;
+        // A full account can inspect its own memberships. Only the owner can open the row controls.
+        case "record-share":
+            body =
+                me && me.sessions === undefined && (sheet.row === undefined || me.role === "owner")
+                    ? html`<${RecordShareSheet} key=${sheet.id} sheet=${sheet} />`
+                    : null;
+            break;
         case "image":
             body = html`<${ImageViewer} src=${sheet.src} alt=${sheet.alt} />`;
             break;
@@ -642,16 +655,6 @@ function sheetBody(sheet) {
                 ? html`<${PiSessionSheet} key=${sheet.id} path=${sheet.id} />`
                 : null;
             break;
-        case "file":
-            body = view.conversation
-                ? html`<${FileSheet}
-                      key=${sheet.id}
-                      path=${sheet.id}
-                      line=${sheet.line}
-                      refresh=${sheet.n}
-                  />`
-                : null;
-            break;
         case "find":
             body = view.conversation
                 ? html`<${FindSheet} key=${view.conversation.id} initial=${sheet.query ?? ""} />`
@@ -665,21 +668,22 @@ function sheetBody(sheet) {
             const id = sheet.job?.conversationId ?? view.conversation?.id;
 
             body = id
-                ? html`<${BackgroundSheet}
-                      key=${`${id}:${sheet.job?.id ?? sheet.task ?? ""}`}
+                ? html`<${BackgroundView}
+                      key=${JSON.stringify([id, me?.id, me?.role, sheet.job?.id, sheet.task])}
                       conversationId=${id}
-                      job=${sheet.job}
-                      task=${sheet.task}
+                      sheet=${sheet}
                   />`
                 : null;
             break;
         }
 
         case "schedules":
-            body = view.conversation ? html`<${SchedulesSheet} />` : null;
+            body = view.conversation
+                ? html`<${SchedulesView} key=${JSON.stringify([view.conversation.id, me?.id, me?.role])} sheet=${sheet} />`
+                : null;
             break;
         case "hooks":
-            body = html`<${HooksSheet} />`;
+            body = html`<${HooksView} key=${JSON.stringify([view.conversation?.id, me?.id, me?.role])} sheet=${sheet} />`;
             break;
         case "memory":
             body =

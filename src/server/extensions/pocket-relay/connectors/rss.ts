@@ -5,7 +5,7 @@ import {
     type RelayContext,
     type RelayEvent,
     type RelayValues,
-} from "../types.ts";
+} from "pi-pocket/api/relay";
 
 const SEEN_LIMIT = 2000;
 const MAX_ITEMS = 500;

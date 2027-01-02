@@ -29,7 +29,8 @@ export function isNetworkError(error) {
 
 /**
  * Call the server's API: a GET without `body`, a POST with one, or `options.method`; `options.signal` stops it, and
- * `options.keepalive` lets it finish after the page goes.
+ * `options.keepalive` lets it finish after the page goes. `options.moduleLoad`: which load of its module a page of an
+ * extension is from.
  */
 export async function api(path, body, options = {}) {
     if (changingAccount) {
@@ -38,7 +39,10 @@ export async function api(path, body, options = {}) {
 
     const init = {
         method: body === undefined && !options.method ? "GET" : (options.method ?? "POST"),
-        headers: { "X-Pocket": "1" },
+        headers: {
+            "X-Pocket": "1",
+            ...(options.moduleLoad ? { "X-Pocket-Module-Load": options.moduleLoad } : {}),
+        },
         ...(options.signal ? { signal: options.signal } : {}),
         ...(options.keepalive ? { keepalive: true } : {}),
     };

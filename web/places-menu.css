@@ -59,6 +59,12 @@
     font-size: 12px;
 }
 
+.grouped-menu .sheet-head > .sheet-reset {
+    grid-area: 3 / 1 / auto / -1;
+    justify-self: end;
+    margin-bottom: -12px;
+}
+
 .grouped-menu .sheet-back::after {
     content: "Back";
 }

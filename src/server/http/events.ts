@@ -55,10 +55,12 @@ interface Poller {
 function newClient(url: URL, user: User, send: Client["send"]): Client {
     const raw = url.searchParams.get("c");
     const have = keptPart(url.searchParams.get("have"));
+    const appTab = url.searchParams.get("appTab");
 
     return {
         id: (url.searchParams.get("tab") ?? randomUUID()).slice(0, 64),
         connection: randomUUID(),
+        ...(user.role === "owner" && appTab && /^[a-f0-9-]{36}$/.test(appTab) ? { appTab } : {}),
         user,
         conversationId: raw === null || raw === "" ? undefined : conversationId(raw),
         // What the tab's code understands of updates: none named is older code.

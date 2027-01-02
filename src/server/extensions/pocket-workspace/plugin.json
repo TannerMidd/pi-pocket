@@ -1,0 +1,11 @@
+{
+    "title": "Workspace",
+    "order": 47,
+    "default": "on",
+    "library": {
+        "group": "Creation & display",
+        "icon": "tiles",
+        "line": "Arrange the session list, conversation, and panels to fit the screen.",
+        "order": 247
+    }
+}

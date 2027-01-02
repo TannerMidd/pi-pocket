@@ -1,0 +1,40 @@
+/** Notebook keeps short notes for the owner. */
+import { defineDoc } from "@earendil-works/pi-durable";
+import type { Host, Web } from "pi-pocket";
+
+export const pocketApi = 2;
+const Notes = defineDoc<{ notes: string[] }>({
+    kind: "x.notebook.notes",
+    version: 1,
+    scope: "session",
+    initial: () => ({ notes: [] }),
+    checkpointWhen: (_v, _ops, info) => info.deltasSinceBase >= 32,
+});
+
+export default function notebook(_host: Host, web: Web) {
+    const owner = { access: "owner" } as const;
+
+    web.client("notebook", owner);
+    web.route("GET", "entries", async (request) => {
+        return (await request.snapshot(Notes, request.context)) ?? { notes: [] };
+    }, owner);
+    web.route("POST", "entries", async (request) => {
+        const { text } = request.body;
+
+        if (typeof text !== "string" || !text.trim() || text.length > 500) {
+            throw web.error(400, "Write a note of up to 500 characters.");
+        }
+
+        return await request.commit(async (tx) => {
+            const doc = await tx.doc(Notes);
+
+            if (doc.notes.length >= 50) {
+                throw web.error(400, "This notebook is full.");
+            }
+
+            doc.notes.push(text);
+
+            return { notes: [...doc.notes] };
+        });
+    }, owner);
+}

@@ -368,7 +368,7 @@ export function repoDocsLoader() {
     };
 }
 
-const META = /^Since (\d+\.\d+\.\d+) · (Stable|Experimental|Deprecated)\b(.*)$/;
+const META = /^(Since \d+\.\d+\.\d+|Unreleased) · (Stable|Experimental|Deprecated)\b(.*)$/;
 
 /** The Sätteri plugin for the pages: one instance per file, so it knows where its relative links start. */
 export function repoMarkdown({ fileURL }) {
@@ -421,7 +421,7 @@ export function repoMarkdown({ fileURL }) {
                 type: "paragraph",
                 data: { hName: "p", hProperties: { className: ["member-meta"] } },
                 children: [
-                    tag(`Since ${meta[1]}`, "since"),
+                    tag(meta[1], "since"),
                     tag(meta[2], meta[2].toLowerCase()),
                     ...(meta[3] === "" ? [] : [{ type: "text", value: meta[3] }]),
                     ...node.children.slice(1),

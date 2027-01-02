@@ -176,23 +176,21 @@ test(
                     "the drop-in imports installed runtime dependencies",
                 );
 
-                return current?.extensions.some((each) => each.name === `runtime-${version}`);
-            }, `extension ${version} to be installed`);
-            const current = await module();
+                if (current?.extensions[0]?.name !== `runtime-${version}`) {
+                    return false;
+                }
 
-            assert.equal(current.enabled, true);
-            // A drop-in with tools alone installs no read-only tools, hooks, sections, or wraps.
-            assert.deepEqual(current.extensions, [
-                {
-                    name: `runtime-${version}`,
-                    tools: [`probe_${version}`],
-                    readOnlyTools: [],
-                    hooks: [],
-                    sections: [],
-                    wraps: [],
-                },
-            ]);
-            assert.equal(jsonFile("runtime-probe.json").version, version);
+                assert.equal(current.enabled, true);
+                assert.equal(current.extensions.length, 1);
+                assert.deepEqual(current.extensions[0].tools, [`probe_${version}`]);
+
+                return true;
+            }, `extension ${version} to be installed`);
+            const probe = jsonFile("runtime-probe.json");
+
+            assert.equal(probe.version, version);
+
+            return probe.pid;
         }
 
         start();
@@ -231,8 +229,10 @@ test(
             realpathSync(join(extensions, "_pocket.d.ts")),
             realpathSync(join(packageDir, "share/pi-pocket/types/pocket.d.ts")),
         );
-        assert.equal((await module()).enabled, false);
-        assert.deepEqual((await module()).extensions, []);
+        const inactive = await module();
+
+        assert.equal(inactive.enabled, false);
+        assert.deepEqual(inactive.extensions, []);
         assert.equal(
             existsSync(join(data, "runtime-probe.json")),
             false,
@@ -240,20 +240,14 @@ test(
         );
 
         await api("extensions/extension.ts", { enabled: true });
-        await loaded("v1");
-        const serverPid = jsonFile("runtime-probe.json").pid;
+        const serverPid = await loaded("v1");
 
         writeFileSync(file, source.replaceAll("v1", "v2"));
 
         if (noDirectoryWatch) {
             t.diagnostic(noDirectoryWatch + "; the edit must load on restart instead");
         } else {
-            await loaded("v2");
-            assert.equal(
-                jsonFile("runtime-probe.json").pid,
-                serverPid,
-                "hot reload does not restart the server",
-            );
+            assert.equal(await loaded("v2"), serverPid, "hot reload does not restart the server");
         }
 
         // Restart through Pocket's actual supervisor, not by reopening an in-process app.

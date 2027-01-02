@@ -1,5 +1,6 @@
 // One text field and a button: renaming, resetting, instructions, compacting, and your name.
 import { useEffect, useRef, useState } from "preact/hooks";
+import { replaces } from "../screen-view.js";
 import { attempt, closeSheet, store } from "../store.js";
 import { html, Sheet } from "../ui.js";
 
@@ -58,10 +59,7 @@ export function TextSheet({
         });
     };
 
-    return html`<${Sheet} title=${title} onClose=${closeSheet} size=${size}>
-        ${header}
-        ${hint && html`<p class="muted small">${hint}</p>`}
-        <div class="field">
+    const text = html`<div class="field">
             <div class="label">${label}</div>
             ${
                 multiline
@@ -92,8 +90,8 @@ export function TextSheet({
                         }}
                     />`
             }
-        </div>
-        <div class="sheet-actions dialog-bar">
+        </div>`;
+    const buttons = html`<div class="sheet-actions dialog-bar">
             <button type="button" class="button" disabled=${busy} onClick=${closeSheet}>
                 Cancel
             </button>
@@ -105,7 +103,25 @@ export function TextSheet({
             >
                 ${busy && button === "Save" ? "Saving…" : button}
             </button>
-        </div>
-        ${footer}
-    <//>`;
+        </div>`;
+
+    return html`<${Sheet}
+        title=${title}
+        onClose=${closeSheet}
+        size=${size}
+        replace=${() => ({
+            model: { value, busy, canSave: !busy && !emptyBlocked, label, placeholder },
+            actions: { input: (next) => !busy && setValue(next), save },
+        })}
+        sections=${[
+            ["Header", header],
+            [
+                replaces(store.state.sheet?.type) ? null : "Hint",
+                hint && html`<p class="muted small">${hint}</p>`,
+            ],
+            ["Field", text],
+            ["Buttons", buttons],
+            ["Footer", footer],
+        ]}
+    />`;
 }

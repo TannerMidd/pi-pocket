@@ -6,15 +6,11 @@
 import { StringEnum } from "@earendil-works/pi-ai";
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
-import type { Schedule } from "../docs.ts";
-import type { ExtensionWeb, PocketHost } from "../host.ts";
-import type { Pip } from "../pip.ts";
-import { DEFAULT_SCHEDULE_LIMITS, SCHEDULED_PREFIX, SCHEDULES_EXTENSION } from "../schedules.ts";
-import { describeMoment, describeRepeat, WHEN_HELP } from "../when.ts";
+import type { Host, Web } from "pi-pocket";
+import { DEFAULT_SCHEDULE_LIMITS, type ScheduledMessage } from "pi-pocket/api/messages";
+import { describeMoment, describeRepeat, WHEN_HELP } from "pi-pocket/api/when";
 
-const GUIDE = `A message that starts with "${SCHEDULED_PREFIX.trim()}" was set up earlier. Nobody may be watching: do the work, then end with a short summary that stands on its own.`;
-
-export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
+export default function createSchedules(host: Host, web: Web) {
     const defaults = DEFAULT_SCHEDULE_LIMITS;
 
     web.settings([
@@ -53,29 +49,6 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
         },
     ]);
 
-    // A server from before the limits has none on its schedules until it restarts.
-    const apply = () => {
-        if (!("limits" in host.schedules)) {
-            return;
-        }
-
-        const number = (name: keyof typeof defaults) => {
-            const value = web.setting(name);
-
-            return typeof value === "number" ? value : defaults[name];
-        };
-
-        Object.assign(host.schedules.limits, {
-            perSession: number("perSession"),
-            chars: number("chars"),
-            repeatMinutes: number("repeatMinutes"),
-            aheadDays: number("aheadDays"),
-        });
-    };
-
-    apply();
-    web.onSettings(apply);
-
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const schedule = defineTool({
         name: "schedule",
@@ -111,11 +84,11 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
         replay: "safe",
         execute: async (args, api, context) => {
             const reply = (text: string) => ({ output: [{ type: "text" as const, text }] });
-            const line = (item: Schedule) =>
-                `${item.id}: ${item.paused !== undefined ? `paused by a person (only they or another person can resume it) · ${item.every === undefined ? "once" : describeRepeat(item.every)}` : item.every === undefined ? describeMoment(item.next, item.zone) : `${describeRepeat(item.every)}, next ${describeMoment(item.next, item.zone)}`}${item.compactBefore === true ? ", compacts first" : ""}${(item.skipped ?? 0) > 0 ? `, skipped ${String(item.skipped)}× (last ${describeMoment(item.skippedAt ?? item.next, item.zone)}): its last message still waits in the queue` : ""} · ${item.text}`;
+            const line = (item: ScheduledMessage) =>
+                `${item.id}: ${item.paused ? `paused by a person (only they or another person can resume it) · ${item.every === undefined ? "once" : describeRepeat(item.every)}` : item.every === undefined ? describeMoment(item.next, item.zone) : `${describeRepeat(item.every)}, next ${describeMoment(item.next, item.zone)}`}${item.compactBefore === true ? ", compacts first" : ""}${(item.skipped ?? 0) > 0 ? `, skipped ${String(item.skipped)}× (last ${describeMoment(item.skippedAt ?? item.next, item.zone)}): its last message still waits in the queue` : ""} · ${item.text}`;
 
             if (args.action === "list") {
-                const items = await host.schedules.list(api.conversationId);
+                const items = await host.schedules.list(api, context);
 
                 return reply(
                     items.length === 0 ? "Nothing is scheduled." : items.map(line).join("\n"),
@@ -128,7 +101,7 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
                 }
 
                 return reply(
-                    (await host.schedules.cancel(api.conversationId, args.id))
+                    (await host.schedules.cancel(api, args.id, context))
                         ? `Cancelled ${args.id}.`
                         : `There is no schedule ${args.id}.`,
                 );
@@ -138,37 +111,31 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
                 throw new Error("add needs when and message.");
             }
 
-            const requestedBy = host.requesterOf(api.conversationId);
-            const key = `${api.taskId}:${api.callId}`;
-            const request = {
-                when: args.when,
-                text: args.message,
-                key,
-                ...(requestedBy === undefined ? {} : { requestedBy }),
-                ...(args.compact_before === true ? { compactBefore: true } : {}),
-            };
-
-            // A stopped call saves no schedule: checked now, and again by the commit, which takes the call's context.
+            // A stopped call saves nothing. The host checks again when it admits the work.
             context.abortSignal?.throwIfAborted();
-            const make = () => host.schedules.add(api.conversationId, request, context);
-            // PiP's own schedules count toward its hourly actions. A server started before PiP counted them has no
-            // countSchedule: it schedules as before until its restart.
-            const pip = host.pip as Partial<Pick<Pip, "countSchedule">>;
-            const added =
-                typeof pip.countSchedule === "function"
-                    ? await pip.countSchedule(api.conversationId, key, make)
-                    : await make();
+            const added = await host.schedules.add(
+                api,
+                {
+                    when: args.when,
+                    text: args.message,
+                    ...(args.compact_before === true ? { compactBefore: true } : {}),
+                },
+                context,
+            );
 
             return reply(`Scheduled ${line(added)}`);
         },
     });
 
     return defineExtension({
-        name: SCHEDULES_EXTENSION,
-        tasks: [host.schedules.task],
+        name: "pocket-schedules",
+        tasks: host.schedules.recovery,
         tools: [schedule],
         sections: [
-            section("schedules", async ({ agent, conversationId, shown }) => {
+            section("schedules", async (input, context) => {
+                const { agent, shown } = input;
+                const guide = `A message that starts with "${host.schedules.prefix.trim()}" was set up earlier. Nobody may be watching: do the work, then end with a short summary that stands on its own.`;
+
                 if (
                     shown.schedules !== undefined ||
                     agent.tools.some((tool) => tool.name === "schedule") ||
@@ -177,20 +144,10 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
                             tool.name === "schedule" && tool.callers?.includes("model") === false,
                     )
                 ) {
-                    return GUIDE;
+                    return guide;
                 }
 
-                const relevant = (
-                    host.schedules as { relevant?: (id: typeof conversationId) => Promise<boolean> }
-                ).relevant;
-
-                if (typeof relevant === "function") {
-                    return (await relevant.call(host.schedules, conversationId))
-                        ? GUIDE
-                        : undefined;
-                }
-
-                return (await host.schedules.list(conversationId)).length > 0 ? GUIDE : undefined;
+                return (await host.schedules.relevant(input, context)) ? guide : undefined;
             }),
         ],
     });

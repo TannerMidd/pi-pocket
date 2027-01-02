@@ -2,6 +2,15 @@
 // menu down from the branch in the top bar.
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import {
+    listRow,
+    moveInBody,
+    replaces,
+    screenRows,
+    sheetBody,
+    useOpenSheet,
+    useScreenIds,
+} from "../screen-view.js";
+import {
     actions,
     attempt,
     canSteer,
@@ -16,6 +25,7 @@ import {
     html,
     Icon,
     popAnchor,
+    ResetView,
     scrimPress,
     SheetInfo,
     shortPath,
@@ -89,6 +99,8 @@ function Track({ upstream }) {
 export function BranchPicker() {
     const info = useContext(SheetInfo);
     const { view, server } = store.state;
+    const shown = useOpenSheet("branch");
+    const idOf = useScreenIds();
     const [query, setQuery] = useState(store.state.sheet?.query ?? "");
     const [branches, setBranches] = useState(null);
     const [error, setError] = useState(null);
@@ -178,8 +190,10 @@ export function BranchPicker() {
             return;
         }
 
-        if (blocked) {
-            notify("error", blocked);
+        const refused = whyNot();
+
+        if (refused) {
+            notify("error", refused);
 
             return;
         }
@@ -229,7 +243,15 @@ export function BranchPicker() {
     };
 
     // Arrows and Enter move through the rows from the search box or the picker itself, not from its other buttons.
+    const replacement = replaces("branch");
+
     const onKeyDown = (event) => {
+        if (replacement) {
+            moveInBody(event, list.current, search.current);
+
+            return;
+        }
+
         if (
             event.isComposing ||
             event.keyCode === 229 ||
@@ -258,23 +280,79 @@ export function BranchPicker() {
         }
     };
 
+    // A new branch is another row for each name typed.
+    const idOfRow = ({ kind, key }) => idOf(kind === "make" ? `${key}:${name}` : key);
+
     const row = (each, index, body) => {
         const isCurrent = each.kind === "local" && each.branch.current;
         const rowDisabled = switching || (Boolean(blocked) && !isCurrent);
 
-        return html`<button
-            key=${each.key}
-            class=${`pop-menu-row ${index === active ? "on" : ""} ${each.branch?.worktree ? "elsewhere" : ""} ${Boolean(blocked) && !isCurrent ? "blocked" : ""}`}
-            role="option"
-            id=${`branch-option-${index}`}
-            aria-selected=${isCurrent}
-            disabled=${rowDisabled}
-            onMouseMove=${() => index !== active && setPicked(index)}
-            onClick=${() => pick(each)}
-        >
-            ${body}
-        </button>`;
+        return listRow(
+            idOfRow(each),
+            html`<button
+                key=${each.key}
+                class=${`pop-menu-row ${index === active ? "on" : ""} ${each.branch?.worktree ? "elsewhere" : ""} ${Boolean(blocked) && !isCurrent ? "blocked" : ""}`}
+                role="option"
+                id=${`branch-option-${index}`}
+                aria-selected=${isCurrent}
+                disabled=${rowDisabled}
+                onMouseMove=${() => index !== active && setPicked(index)}
+                onClick=${() => pick(each)}
+            >
+                ${body}
+            </button>`,
+        );
     };
+
+    // A person's own view gets no name, path or commit: only what kind of row each is. The press goes through the row's
+    // own choice, which checks again who may switch, and when.
+    const describe = () => {
+        const {
+            list,
+            parts,
+            required,
+            find,
+            name: says,
+        } = screenRows(
+            "branch",
+            rows,
+            (each) => ({
+                id: idOfRow(each),
+                kind: each.kind === "make" ? "new" : each.kind,
+                current: Boolean(each.branch?.current),
+                elsewhere: Boolean(each.branch?.worktree),
+            }),
+            (each, index) => row(each, index, rowBody(each)),
+            (each) => [each.branch?.name ?? each.name],
+        );
+
+        return {
+            model: {
+                branches: list,
+                activeId: list[active]?.id ?? null,
+                canSwitch: !blocked && !switching,
+            },
+            actions: {
+                choose: (id) => {
+                    const each = find(id);
+
+                    if (each && !switching) {
+                        pick(each);
+                    }
+                },
+            },
+            parts,
+            required,
+            name: says,
+        };
+    };
+
+    const original = rows.flatMap((each, index) => [
+        each.kind === "remote" &&
+            rows[index - 1]?.kind !== "remote" &&
+            html`<div class="pop-menu-label" key="remote">Remote</div>`,
+        row(each, index, rowBody(each)),
+    ]);
 
     return html`<div
         class="overlay pop-overlay"
@@ -316,7 +394,7 @@ export function BranchPicker() {
                     aria-expanded="true"
                     aria-autocomplete="list"
                     aria-controls="branch-options"
-                    aria-activedescendant=${rows.length ? `branch-option-${active}` : undefined}
+                    aria-activedescendant=${!replacement && rows.length ? `branch-option-${active}` : undefined}
                     value=${query}
                     readonly=${switching}
                     autocapitalize="off"
@@ -340,7 +418,7 @@ export function BranchPicker() {
                 role="listbox"
                 aria-label="Branches"
                 tabindex="-1"
-                aria-activedescendant=${rows.length ? `branch-option-${active}` : undefined}
+                aria-activedescendant=${!replacement && rows.length ? `branch-option-${active}` : undefined}
                 aria-busy=${switching || (!branches && !error)}
             >
                 ${error && html`<p class="muted pop-menu-note">${error}</p>`}
@@ -356,13 +434,9 @@ export function BranchPicker() {
                     rows.length === 0 &&
                     html`<p class="muted pop-menu-note">No branch matches “${query.trim()}”.</p>`
                 }
-                ${rows.flatMap((each, index) => [
-                    each.kind === "remote" &&
-                        rows[index - 1]?.kind !== "remote" &&
-                        html`<div class="pop-menu-label" key="remote">Remote</div>`,
-                    row(each, index, rowBody(each)),
-                ])}
+                ${sheetBody(shown, "Branch", closeSheet, original, describe)}
             </div>
+            <${ResetView} type="branch" />
             ${
                 branches &&
                 ((!blocked && branches.changed > 0) || branches.more > 0) &&

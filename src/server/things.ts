@@ -1901,6 +1901,18 @@ export class Things {
         this.#records = items ?? {};
     }
 
+    /**
+     * The committed widgets, and the role of a person on each, for the Knots adapter (`knot-widget-adapter.ts`).
+     * `ThingsDoc` stays the authority: the adapter only projects it.
+     */
+    committed(): Readonly<Record<string, ThingRecord>> {
+        return this.#records;
+    }
+
+    accessOf(record: ThingRecord, user: User | undefined): ThingAccess {
+        return this.#role(record, user);
+    }
+
     liveAccess(
         thingId: string,
         userId: string,
@@ -1962,188 +1974,6 @@ export class Things {
         }
 
         this.#app.widgetLive.recheck();
-    }
-
-    /**
-     * One `widget` tool call, acting as the person Pi works for in `conversationId`. Every action checks that the
-     * requester can still steer the conversation and applies the requester's Thing role.
-     */
-    async tool(
-        conversationId: ConversationId,
-        requesterId: string | undefined,
-        action: string,
-        args: Record<string, unknown>,
-        call: WidgetCall,
-    ): Promise<unknown> {
-        const actor =
-            requesterId === undefined
-                ? undefined
-                : this.#app.steeringUser(conversationId, requesterId);
-
-        if (actor === undefined) {
-            throw new Error(
-                "No person who can steer this session is known for this call, so no widget can be read or changed.",
-            );
-        }
-
-        switch (action) {
-            case "make": {
-                const scope = checkedScope(args.scope, "private");
-                const pinned =
-                    scope === "session"
-                        ? args.conversationId === undefined || args.conversationId === null
-                            ? conversationId
-                            : conversationFrom(args.conversationId)
-                        : undefined;
-                const made = await this.create(
-                    actor,
-                    {
-                        name: args.name,
-                        description: args.description,
-                        html: args.html,
-                        scope,
-                        ...(pinned === undefined ? {} : { conversationId: pinned }),
-                    },
-                    call,
-                );
-
-                return {
-                    thing: made.thing.id,
-                    version: made.version.version,
-                    name: made.thing.name,
-                };
-            }
-
-            case "write": {
-                if (!isThingId(args.thing)) {
-                    throw new Error("thing is a widget id (thg_...)");
-                }
-
-                const meta = await this.writeVersion(actor, args.thing, { html: args.html }, call);
-                const name = (await this.#snapshot(args.thing))?.name;
-
-                return { thing: args.thing, version: meta.version, name };
-            }
-
-            case "edit": {
-                if (!isThingId(args.thing)) {
-                    throw new Error("thing is a widget id (thg_...)");
-                }
-
-                const meta = await this.writeVersion(
-                    actor,
-                    args.thing,
-                    { edits: args.edits },
-                    call,
-                );
-                const name = (await this.#snapshot(args.thing))?.name;
-
-                return { thing: args.thing, version: meta.version, name };
-            }
-
-            // Only names the widget: the person's app decides whether to show it, and never with the focus.
-            case "open": {
-                if (!isThingId(args.thing)) {
-                    throw new Error("thing is a widget id (thg_...)");
-                }
-
-                const record = await this.#snapshot(args.thing);
-
-                this.#require(record, this.#app.config.userById(actor.id), "viewer");
-
-                return { thing: args.thing, version: record!.newestVersion, name: record!.name };
-            }
-
-            case "read": {
-                if (!isThingId(args.thing)) {
-                    throw new Error("thing is a widget id (thg_...)");
-                }
-
-                const fresh = this.#app.config.userById(actor.id);
-                const record = await this.#snapshot(args.thing);
-
-                this.#require(record, fresh, "viewer");
-                const read = await this.readVersion(actor, args.thing, args.version);
-
-                return {
-                    thing: args.thing,
-                    name: record!.name,
-                    version: read.version,
-                    newestVersion: record!.newestVersion,
-                    html: read.html,
-                };
-            }
-
-            case "state": {
-                if (!isThingId(args.thing)) {
-                    throw new Error("thing is a widget id (thg_...)");
-                }
-
-                return this.getState(actor, args.thing);
-            }
-
-            case "change_state": {
-                if (!isThingId(args.thing)) {
-                    throw new Error("thing is a widget id (thg_...)");
-                }
-
-                const changed = await this.changeState(
-                    actor,
-                    args.thing,
-                    {
-                        ops: args.ops,
-                        expectedRevision: args.expectedRevision,
-                    },
-                    call,
-                );
-
-                return { revision: changed.revision };
-            }
-
-            case "errors": {
-                if (!isThingId(args.thing)) {
-                    throw new Error("thing is a widget id (thg_...)");
-                }
-
-                const fresh = this.#app.config.userById(actor.id);
-                const record = await this.#snapshot(args.thing);
-
-                this.#require(record, fresh, "viewer");
-
-                return {
-                    version: record!.newestVersion,
-                    errors:
-                        record!.errors?.version === record!.newestVersion
-                            ? record!.errors.items
-                            : [],
-                };
-            }
-
-            case "list": {
-                const listed = await this.list(actor, {
-                    q: typeof args.q === "string" ? args.q : undefined,
-                    limit: 100,
-                });
-
-                return {
-                    items: listed.items.map((each) => ({
-                        id: each.id,
-                        name: each.name,
-                        ...(each.description === undefined
-                            ? {}
-                            : { description: each.description }),
-                        newestVersion: each.newestVersion,
-                        updatedAt: each.updatedAt,
-                        effectiveRole: each.effectiveRole,
-                    })),
-                };
-            }
-
-            default:
-                throw new Error(
-                    "action must be make, write, edit, open, read, state, change_state, errors, or list",
-                );
-        }
     }
 
     async #sweepOrphans(): Promise<void> {

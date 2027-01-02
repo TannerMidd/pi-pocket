@@ -34,6 +34,8 @@ Usage: pi-pocket [options]
                       access choice is not saved
   -h, --help          Show this help
 
+Backup (stop the server first): pi-pocket backup --verify [--to DIR] [--data DIR]
+
 Environment: PI_POCKET_ACCESS, PI_POCKET_PORT, PI_POCKET_DIR, PI_POCKET_WORKTREES_DIR,
 PI_POCKET_HOST, PI_POCKET_SOCKET, PI_POCKET_GUARD=off`;
 

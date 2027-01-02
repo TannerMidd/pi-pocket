@@ -9,6 +9,7 @@ import type { PocketApp } from "../app.ts";
 import { maxAutoCompactThreshold, minAutoCompactThreshold } from "../compaction.ts";
 import {
     afterLabel,
+    type ExtensionActivation,
     isValidWorktreeCleanupDelayHours,
     type User,
     WORKTREE_CLEANUP_DELAY_CHOICES,
@@ -19,21 +20,18 @@ import { mayUse } from "../extension-web.ts";
 import type { GuardStatus } from "../lancet.ts";
 import { LOCAL_CLASSIFIER_SPEC, type LocalClassifierStatus } from "../local-classifier.ts";
 import { isThinkingLevel, THINKING_LEVELS } from "../models.ts";
+import { npmDetails } from "../npm-extensions.ts";
 import { PIP_COMPACT_CHOICES } from "../pip-compact.ts";
-import type { ExtensionInfo } from "../reload.ts";
+import { type ExtensionInfo, HeldSave, WiderReach } from "../reload.ts";
 import { BASE_THEME, DEFAULT_COLORS } from "../themes.ts";
 import { THEME_ID } from "../themes/format.ts";
-import { TRANSCRIPT_RECALL_FILE } from "../transcript-recall.ts";
 
 /** The extension module that runs Lancet Guard on tool calls. */
 export const GUARD_FILE = "guard.ts";
-/** The extension module with the browser tool. While it is off, the Browser panel is off too. */
-const BROWSER_FILE = "browser.ts";
 /** The extension module that is PiP. */
 const PIP_FILE = "pip.ts";
 /** The extension module with the subagent tool, rebuilt when the models subagents may use change. */
 const SUBAGENTS_FILE = "subagents.ts";
-const SESSION_CLEANUP_FILE = "session-cleanup.ts";
 /** The hours a run may wait for a provider's limit, as the owner may choose them (0: not at all). */
 const LIMIT_WAIT_CHOICES = [0, 1, 6, 12, 24];
 /** The most models the owner may allow subagents. */
@@ -71,13 +69,16 @@ export async function extensions(
     const owner = user.role === "owner";
     // A load error can name the server's folders too.
     // Modules' routes are the owner's to know: others see only whose tabs load a browser module.
-    const modules = app.loader.list().map(({ path, error, web, ...module }) =>
+    const installed = app.loader.list();
+    const details = owner ? npmDetails(app, installed) : undefined;
+    const modules = installed.map(({ path, error, web, edit, ...module }) =>
         owner
             ? {
                   ...module,
-                  ...(path === undefined ? {} : { path }),
+                  ...(path === undefined ? {} : { path, ...details?.get(module.file) }),
                   ...(web === undefined ? {} : { web }),
                   ...(error === undefined ? {} : { error }),
+                  ...(edit === undefined ? {} : { edit }),
               }
             : {
                   ...module,
@@ -103,6 +104,8 @@ export async function setExtensionEnabled(
     user: User,
     file: string,
     enabled: boolean,
+    source?: "customization",
+    activation?: ExtensionActivation,
 ): Promise<void> {
     const module = app.loader.list().find((each) => each.file === file);
 
@@ -118,13 +121,19 @@ export async function setExtensionEnabled(
         return;
     }
 
-    app.config.setExtensionEnabled(file, enabled);
+    app.config.setExtensionEnabled(file, enabled, activation);
+    app.customizations.switched(file);
 
-    if (file === TRANSCRIPT_RECALL_FILE && !enabled) {
+    /** Whether this module is the one that provides a feature now. */
+    const provides = (capability: string) =>
+        app.webs.provider(`cap:${capability}`) === file.replace(/\.ts$/, "");
+    const cleanedUp = !enabled && provides("session-cleanup");
+
+    if (!enabled && provides("transcript-recall")) {
         app.transcriptRecall.onDisabled();
     }
 
-    if (file === SESSION_CLEANUP_FILE && !enabled) {
+    if (cleanedUp) {
         app.sessionCleanup.autoWorktreeCleanup.onExtensionDisabled();
     }
 
@@ -147,7 +156,8 @@ export async function setExtensionEnabled(
         void app.guard.warm().catch(() => {});
     }
 
-    if (file === BROWSER_FILE && !enabled) {
+    // No module offers the Browser any more: its pages close.
+    if (!enabled && !app.browserOn()) {
         await app.browsers.closeAll();
     }
 
@@ -155,20 +165,52 @@ export async function setExtensionEnabled(
         await app.pip.stopAll();
     }
 
-    if (file === SESSION_CLEANUP_FILE && enabled) {
+    // This module, or the one that waited behind it.
+    if (
+        enabled
+            ? provides("session-cleanup")
+            : cleanedUp && app.webs.provider("cap:session-cleanup") !== undefined
+    ) {
         app.sessionCleanup.autoWorktreeCleanup.onExtensionEnabled();
     }
 
+    // The owner who tapped the card gets a notice with Undo in that tab instead.
     app.notice(
         enabled ? "info" : "warning",
         `${user.name} turned ${module.title} ${enabled ? "on" : "off"}.`,
+        undefined,
+        source === "customization" ? user.id : undefined,
     );
+}
+
+/**
+ * What `setExtensionEnabled` does after a module went on, for a drop-in that already runs and is on: its first staged
+ * version took that step by itself (`applyStaged`). The owner who tapped gets a notice with Undo in that tab instead.
+ */
+export async function extensionTurnedOn(
+    app: PocketApp,
+    internal: OwnerSettingsAccess,
+    user: User,
+    file: string,
+): Promise<void> {
+    const name = file.replace(/\.ts$/, "");
+
+    app.secrets.sync();
+    await internal.refreshClients();
+
+    if (app.webs.provider("cap:session-cleanup") === name) {
+        app.sessionCleanup.autoWorktreeCleanup.onExtensionEnabled();
+    }
+
+    app.notice("info", `${user.name} turned ${name} on.`, undefined, user.id);
 }
 
 export async function reloadExtension(
     app: PocketApp,
     internal: OwnerSettingsAccess,
     file: string,
+    card?: string,
+    shown?: readonly string[],
 ): Promise<void> {
     const module = app.loader.list().find((each) => each.file === file);
 
@@ -181,8 +223,13 @@ export async function reloadExtension(
     }
 
     try {
-        await app.loader.reload(file);
+        await app.loader.reload(file, card, shown);
     } catch (error) {
+        // Files that wait for the owner's card stay as they are: the version before runs.
+        if (error instanceof HeldSave || error instanceof WiderReach) {
+            throw error;
+        }
+
         throw new HttpError(500, `${module.title} failed to load: ${describe(error)}`);
     } finally {
         await internal.refreshClients();
@@ -413,12 +460,13 @@ export async function setLimitWaitHours(
 }
 
 /**
- * A module's settings as `user` may see them: the owner, and whoever its browser module is for. A secret's value
+ * A module's settings as `user` may see them: the owner, and whoever its browser module is for, unless
+ * the module keeps them to fewer (`web.settings`). A secret's value
  * never leaves the server: only whether it is set. 404 for anyone else, and for a module that is off or has none.
  */
 export function extensionSettings(app: PocketApp, user: User, module: string) {
     const fields = app.webs.settingsOf(module);
-    const access = app.webs.clientAccess(module);
+    const access = app.webs.settingsAccess(module);
 
     if (
         fields === undefined ||
@@ -428,6 +476,45 @@ export function extensionSettings(app: PocketApp, user: User, module: string) {
     }
 
     return shownSettings(fields, app.config.extensionSettings(module), false);
+}
+
+/** A browser module's personal settings. No actor in the patch and no server module callback. */
+export function extensionPreferences(app: PocketApp, user: User, module: string, change?: unknown) {
+    // Resolve again after reading the body: access may have changed or this person may be gone.
+    const person = app.config.userById(user.id);
+    const fields = person && app.webs.preferencesOf(module, person);
+
+    if (!person || !fields) {
+        throw new HttpError(404, "That module has no preferences here.");
+    }
+
+    const stored = { ...person.extensionPreferences?.[module] };
+
+    if (change === undefined) {
+        return shownSettings(fields, stored, false);
+    }
+
+    let next;
+
+    try {
+        next = changeSettings(fields, stored, change);
+    } catch (error) {
+        throw new HttpError(400, describe(error));
+    }
+
+    if (JSON.stringify(next) !== JSON.stringify(stored)) {
+        // The server rewrites config.json on each save. Bound the part each person can grow.
+        const all = { ...person.extensionPreferences, [module]: next };
+
+        if (Object.keys(next).length > 0 && Buffer.byteLength(JSON.stringify(all)) > 128 * 1024) {
+            throw new HttpError(413, "Extension preferences can take up to 128 KiB per person.");
+        }
+
+        app.config.setExtensionPreferences(person, module, next);
+        app.webs.preferencesChanged(module, person.id);
+    }
+
+    return shownSettings(fields, next, false);
 }
 
 /** The owner changes a module's settings; the module hears it (`web.onSettings`). */
@@ -455,7 +542,7 @@ export function setExtensionSettings(app: PocketApp, user: User, module: string,
     app.secrets.sync();
     app.webs.settingsChanged(module);
 
-    if (module === "agent-teams") {
+    if (module === app.webs.provider("cap:agent-teams")) {
         app.scheduleSessions();
     }
 

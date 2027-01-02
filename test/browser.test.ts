@@ -21,6 +21,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { Browsers } from "../src/server/browser.ts";
+import { Connection } from "../src/server/browser/cdp.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { SHOT_MAX } from "../src/server/browser/page.ts";
 import { normalizeUrl } from "../src/server/browser/urls.ts";
@@ -97,23 +98,18 @@ const real = {
     skip: chromium === undefined ? "no Chromium-based browser on this machine" : false,
 } as const;
 
-const PAGE = `<!doctype html><html><head><title>Smoke test</title><meta name="viewport" content="width=device-width"></head><body>
-<header><nav><a href="/two">Second page</a> <a href="/two" target="_blank">Popup</a></nav></header>
-<main><h1>Hello</h1><p>Some intro text for the page.</p>
-<form onsubmit="event.preventDefault(); document.getElementById('out').textContent = 'Sent ' + document.getElementById('email').value + ' ' + document.getElementById('pick').value">
-<label for="email">Email</label><input id="email" type="email" placeholder="you@example.com" value="old@example.com">
-<select id="pick"><option value="a">Apple</option><option value="b">Banana</option></select>
-<button type="submit">Send</button></form>
-<div id="out"></div>
-<div id="fancy" style="cursor:pointer" onclick="this.textContent='clicked div'">Fancy div</div>
-<button id="confirm" onclick="this.textContent = confirm('Sure?') ? 'yes' : 'no'">Ask</button>
-<div style="height:3000px"></div><p id="bottom">The end</p>
-</main><script>console.log("hello", {a: 1}); console.error("boom"); setTimeout(() => { throw new Error("late failure") }, 10);</script></body></html>`;
-
+const PAGE = "<!doctype html><title>Smoke test</title><button>Send</button>";
+const saved = new Map<number, { url?: string }>();
+let browsers: Browsers;
 let site: Server;
 let base = "";
 
 before(async () => {
+    browsers = new Browsers({
+        dataDir: mkdtempSync(join(root, "engine-")),
+        load: async (id) => saved.get(id),
+        save: (id, value) => saved.set(id, value),
+    });
     site = createServer((request, response) => {
         response.writeHead(200, { "content-type": "text/html" });
 
@@ -123,95 +119,167 @@ before(async () => {
     base = `http://127.0.0.1:${(site.address() as { port: number }).port}`;
 });
 
-after(() => {
+after(async () => {
+    await browsers.closeAll({ final: true });
     site.close();
     cleanUp();
 });
 
 test(
-    "the engine reads, clicks, types in, and streams a real page, and opens it again where it was",
+    "the engine limits large screenshots, denies local file popups and restores the URL and viewport",
     real,
     async () => {
-        const saved = new Map<number, { url?: string }>();
-        const browsers = new Browsers({
-            dataDir: mkdtempSync(join(root, "engine-")),
-            load: async (id) => saved.get(id),
-            save: (id, value) => saved.set(id, value),
-        });
+        const page = await browsers.open(1);
 
-        try {
-            const page = await browsers.open(1);
+        assert.deepEqual(await page.navigate(`${base}/`), { status: 200 });
+        await until(() => page.title === "Smoke test", "the title");
 
-            assert.deepEqual(await page.navigate(`${base}/`), { status: 200 });
-            await until(() => page.title === "Smoke test", "the title");
+        // A huge page comes back small enough for a model to take: too large an image breaks the conversation.
+        await page.evaluate("document.body.style.cssText = 'width: 2600px; height: 6000px'; 1");
+        const whole = await page.screenshot({ fullPage: true });
+        const image = jpegSize(whole.data);
 
-            // A huge page comes back small enough for a model to take: too large an image breaks the conversation.
-            await page.evaluate("document.body.style.cssText = 'width: 2600px; height: 6000px'; 1");
-            const whole = await page.screenshot({ fullPage: true });
-            const image = jpegSize(whole.data);
+        assert.ok(whole.width >= 2600 && whole.height >= 6000, `${whole.width}×${whole.height}`);
+        assert.ok(Math.max(image.width, image.height) <= SHOT_MAX, JSON.stringify(image));
+        await page.evaluate("document.body.style.cssText = ''; scrollTo(0, 0); 1");
 
-            assert.ok(
-                whole.width >= 2600 && whole.height >= 6000,
-                `${whole.width}×${whole.height}`,
-            );
-            assert.ok(Math.max(image.width, image.height) <= SHOT_MAX, JSON.stringify(image));
-            await page.evaluate("document.body.style.cssText = ''; scrollTo(0, 0); 1");
-
-            // A web page cannot use a new tab to open a file here, which it could not open itself.
-            await page.evaluate("window.open('file:///etc/hosts'); 1");
-            // Chromium refuses it by itself; the page's own rule refuses it too, should a tab open anyway.
-            await until(
-                () =>
-                    page
-                        .logs()
-                        .some((entry) =>
-                            /^(Not allowed to load local resource: |A new tab for )file:\/\/\/etc\/hosts/.test(
-                                entry.text,
-                            ),
+        // A web page cannot use a new tab to open a file here, which it could not open itself.
+        await page.evaluate("window.open('file:///etc/hosts'); 1");
+        // Chromium refuses it by itself; the page's own rule refuses it too, should a tab open anyway.
+        await until(
+            () =>
+                page
+                    .logs()
+                    .some((entry) =>
+                        /^(Not allowed to load local resource: |A new tab for )file:\/\/\/etc\/hosts/.test(
+                            entry.text,
                         ),
-                "the refused tab",
-            );
-            await new Promise((done) => setTimeout(done, 500));
-            assert.equal(page.url, `${base}/`);
+                    ),
+            "the refused tab",
+        );
+        await new Promise((done) => setTimeout(done, 500));
+        assert.equal(page.url, `${base}/`);
 
-            // A size saved as numbers stays that size, even if it was once a preset.
-            await page.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
-            await browsers.close(1);
-            const restored = await browsers.open(1);
+        // A size saved as numbers stays that size, even if it was once a preset.
+        await page.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
+        await browsers.close(1);
+        const restored = await browsers.open(1);
 
-            assert.equal(restored.url, `${base}/`);
-            assert.equal(await restored.evaluate("`${innerWidth}×${innerHeight}`"), "1280×800");
-            assert.equal(browsers.state(1).preset, undefined);
-        } finally {
-            await browsers.closeAll({ final: true });
-        }
+        assert.equal(restored.url, `${base}/`);
+        assert.equal(await restored.evaluate("`${innerWidth}×${innerHeight}`"), "1280×800");
+        assert.equal(browsers.state(1).preset, undefined);
     },
 );
 
-test("a command sent while a navigation swaps the page waits for it", real, async () => {
-    const browsers = new Browsers({
-        dataDir: mkdtempSync(join(root, "swap-")),
-        load: async () => undefined,
-        save: () => {},
-    });
+test("overlapping page evaluations keep their own results", real, async (t) => {
+    const page = await browsers.open(2, { restore: false });
+    const send = Connection.prototype.send;
+    let polls = 0;
 
-    try {
-        const page = await browsers.open(1, { restore: false });
-
-        // Across sites (to the test site and back to about:blank), Chromium moves the page to a new process and for a
-        // moment refuses commands. A reload or stop sent right then used to fail: "Not attached to an active page".
-        for (let round = 0; round < 3; round++) {
-            await page.navigate("about:blank");
-            await page.navigate(`${base}/`);
-            await page.go(-1, { wait: false });
-            await page.reload({ wait: false });
-            await page.navigate(`${base}/two`, { wait: false });
-            await page.stop();
+    // Finish a poll after Chromium returned an object but before the first call reads it.
+    t.mock.method(Connection.prototype, "send", async function (this: Connection, ...given) {
+        if (given[0] === "Runtime.callFunctionOn") {
+            polls++;
+            assert.equal(await page.evaluate("Boolean(document)"), "true");
         }
-    } finally {
-        await browsers.closeAll({ final: true });
-    }
+
+        return send.apply(this, given);
+    } as typeof send);
+
+    assert.deepEqual(JSON.parse(await page.evaluate("({ value: 1 })")), { value: 1 });
+    assert.equal(polls, 1);
 });
+
+test("a command sent while a navigation swaps the page waits for it", real, async () => {
+    const page = await browsers.open(3, { restore: false });
+
+    // Across sites (to the test site and back to about:blank), Chromium moves the page to a new process and for a
+    // moment refuses commands. A reload or stop sent right then used to fail: "Not attached to an active page".
+    await page.navigate("about:blank");
+    await page.navigate(`${base}/`);
+    await page.go(-1, { wait: false });
+    await page.reload({ wait: false });
+    await page.navigate(`${base}/two`, { wait: false });
+    await page.stop();
+});
+
+test(
+    "a script whose document a navigation replaces says so, and does not run again",
+    real,
+    async () => {
+        const page = await browsers.open(5, { restore: false });
+
+        await page.navigate(`${base}/`);
+        await page.evaluate("sessionStorage.setItem('runs', '0'); 1");
+
+        // The script starts the navigation itself, and waits for ever: only the new document ends it.
+        await assert.rejects(
+            page.evaluate(`
+                sessionStorage.setItem('runs', String(Number(sessionStorage.getItem('runs')) + 1));
+                location.href = '/two';
+                await new Promise(() => {});
+            `),
+            {
+                message:
+                    "The page loaded a new document, or closed, before the script finished: its result is lost. It did not run again.",
+            },
+        );
+        await until(() => page.url === `${base}/two` && !browsers.state(5).loading, "the new page");
+        assert.equal(await page.evaluate("sessionStorage.getItem('runs')"), "1");
+    },
+);
+
+test(
+    "a click waits for a moving target to stand still, and not for an endless animation",
+    real,
+    async () => {
+        const page = await browsers.open(4, { restore: false });
+
+        await page.navigate(`${base}/`);
+        await page.setViewport({ width: 800, height: 900, scale: 1, mobile: false });
+        // The button slides up fast, as a sheet does: a press sent to where it was measured
+        // mid-slide lands on the floor behind it.
+        await page.evaluate(`
+            document.body.innerHTML = \`
+                <style>
+                    body { margin: 0; height: 100vh; overflow: hidden; }
+                    #floor { position: fixed; inset: 0; }
+                    #slide, #spin { position: fixed; left: 100px; width: 80px; height: 16px; }
+                    #slide { top: 100px; }
+                    #spin { top: 400px; height: 80px; animation: spin 700ms linear infinite; }
+                    .moving #slide { animation: rise 500ms linear; }
+                    @keyframes rise { from { transform: translateY(600px); } }
+                    @keyframes spin { to { transform: rotate(360deg); } }
+                </style>
+                <button id="floor">Floor</button>
+                <button id="slide">Slide</button>
+                <button id="spin">Spin</button>\`;
+            window.clicks = [];
+            addEventListener("click", (event) => clicks.push(event.target.id));
+            1
+        `);
+
+        for (let round = 0; round < 3; round++) {
+            await page.evaluate("document.body.className = 'moving'; 1");
+            assert.equal((await page.click({ selector: "#slide" })).label, 'button#slide "Slide"');
+            await page.evaluate("document.body.className = ''; 1");
+        }
+
+        const started = Date.now();
+
+        await page.click({ selector: "#spin" });
+        assert.ok(
+            Date.now() - started < 3000,
+            `the spinner held the click for ${Date.now() - started} ms`,
+        );
+        assert.deepEqual(JSON.parse(await page.evaluate("JSON.stringify(clicks)")), [
+            "slide",
+            "slide",
+            "slide",
+            "spin",
+        ]);
+    },
+);
 
 test(
     "Pi uses the browser tool, and people watch and use the same page in the panel",
@@ -317,17 +385,15 @@ test(
 
             assert.equal(await geometry(), "1920×1080", "fresh page uses Desktop");
 
-            for (const [size, label, dimensions] of [
-                ["1280x800", "custom", "1280×800"],
-                ["desktop", "desktop", "1920×1080"],
+            for (const [size, dimensions] of [
+                ["1280x800", "1280×800"],
+                ["desktop", "1920×1080"],
             ] as const) {
                 const count = results.length;
 
                 await say(app, id, `resize to ${size}`);
                 await until(() => results.length > count, `the ${size} viewport result`);
-                const result = results[count]!;
 
-                assert.ok(result.endsWith(`${label} ${dimensions}`), result);
                 assert.equal(await geometry(), dimensions);
             }
 

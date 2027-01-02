@@ -1,14 +1,24 @@
 /**
  * Native drop-in imports retain the pre-1.4 document checkpoint default without changing Pi Durable itself, and get
  * TypeBox's `Type` from `@earendil-works/pi-ai` as before Pi 1.5. A package a drop-in does not have of its own comes
- * from Pi Pocket's, with no `node_modules` link.
+ * from Pi Pocket's, with no `node_modules` link. A drop-in's own ES helpers load with its version.
  */
+import { createHash } from "node:crypto";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { pathKey, type Traced } from "./checked-sources.ts";
 import { createRequire, registerHooks } from "node:module";
-import { sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { compileFunction } from "node:vm";
+import { basename, dirname, extname, isAbsolute, join, posix, relative, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { checkNames } from "./dropin-digest.ts";
+import { MAX_FILES } from "./extension-web.ts";
+import { MAX_TOTAL_BYTES } from "./module-edits.ts";
+import { serverBundle } from "./npm-server-bundle.ts";
 
 const compatUrl = new URL("./extension-document-compat.ts", import.meta.url).href;
 const piAiUrl = new URL("./extension-pi-ai-compat.ts", import.meta.url).href;
+/** What an edit of a built-in module gets: the real package, with a check of each document it defines. */
+const editUrl = new URL("./module-edit-documents.ts", import.meta.url).href;
 /** Pi Pocket's own package root: a package resolved from here is the very one the server runs. */
 const appUrl = new URL("../../package.json", import.meta.url).href;
 const appRequire = createRequire(appUrl);
@@ -20,14 +30,216 @@ function isBare(specifier: string): boolean {
     return !/^(\.{0,2}\/|[a-zA-Z][a-zA-Z\d+.-]*:|#|\\)/.test(specifier);
 }
 
-type Scope = { directory: string; report: (message: string) => void; warned: Set<string> };
-type Owner = { scope: Scope; module: string; root: string };
+type Scope = {
+    directory: string;
+    report: (message: string) => void;
+    warned: Set<string>;
+    helper: (file: string, version: string, path: string, source?: string | Uint8Array) => void;
+    /** The folder is a version of a built-in module: it imports what the installed one does. Throws to refuse one. */
+    document?: (kind: string, version: number) => void;
+    /** Each load of a module of this folder is checked first (`expectSources`): an import with no check is refused. */
+    checked?: boolean;
+};
+type Owner = {
+    scope: Scope;
+    module: string;
+    root: string;
+    version?: string;
+    stage?: StagedSources | null;
+    serverBundle?: boolean;
+    /**
+     * What the check before this load read (`expectSources`): the digest of each own file and root helper, by real path,
+     * and the real path of the drop-in folder. An import of any other file of the folder, or of other bytes, fails.
+     */
+    expected?: Expected;
+};
+
+type Expected = {
+    /** The digest of each file that may load as it is: the module's code files, and the approved trace. */
+    readonly digests: ReadonlyMap<string, string>;
+    /** The key of the drop-in folder, and the module's name in it. */
+    readonly folder: string;
+    readonly module: string;
+    /** Each path that the module can import, and the key of the real path that it resolved to at the check. */
+    readonly paths: ReadonlyMap<string, string>;
+    /** The owner's card approved this load: a new file of its own may load, and joins the trace. */
+    readonly record: boolean;
+    /** Its saves go live with no card: a new file of its own may load, and joins the trace, until it is live. */
+    readonly open: boolean;
+    readonly state: { live: boolean; late?: () => void };
+    /** Each own file that this load imported: the approved record keeps it. */
+    readonly trace: Map<string, Traced>;
+};
+
+/** The real path of a file, or undefined when it is not there. */
+function realOf(path: string): string | undefined {
+    try {
+        return realpathSync.native(path);
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Whether `real` is one of the module's own files (the beta 5 guarantee): in its folder or beside it with its name, or a
+ * root helper (`_*`), and not in a `node_modules` folder. All other code is trusted like Pi Pocket's own install.
+ */
+function ownFile(expected: Expected, real: string): boolean {
+    const key = pathKey(real);
+
+    if (!key.startsWith(expected.folder + sep)) {
+        return false;
+    }
+
+    const name = relative(expected.folder, key).split(sep);
+    const module = pathKey(expected.module);
+    const top = name[0] ?? "";
+
+    return (
+        !name.includes("node_modules") &&
+        (top === module ||
+            top.startsWith(`${module}.`) ||
+            (top.startsWith("_") && name.length === 1))
+    );
+}
+
+/**
+ * Fail closed for the module's own files (the beta 5 guarantee): each own file that the load imports, in every format,
+ * loads only with the bytes that its check read. A new own file may load while a version whose saves go live with no
+ * card (or that the owner approved) loads. Code outside the module is trusted: not checked. Answers the bytes to load.
+ */
+function checkedBytes(
+    expected: Expected,
+    path: string,
+    source: Uint8Array | undefined,
+): Uint8Array | undefined {
+    const actual = realOf(path) ?? path;
+
+    if (!ownFile(expected, actual)) {
+        return undefined;
+    }
+
+    const bytes = source ?? readFileSync(actual);
+
+    checkTraced(expected, actual, sha(bytes));
+
+    return bytes;
+}
+
+/** Check 1 own file that a load imports, by its real path and the digest of what runs, and add it to the trace. */
+function checkTraced(expected: Expected, actual: string, digest: string, cached = false): void {
+    const key = pathKey(actual);
+    // Also a file that this load already imported (its trace), which Node may read again later.
+    const want = expected.digests.get(key) ?? expected.trace.get(key)?.digest;
+    const name = relative(expected.folder, key).split(sep).join("/");
+
+    if (want !== undefined && want !== digest) {
+        throw new Error(
+            cached
+                ? restartMessage(name)
+                : /\.json$/i.test(key)
+                  ? `${name} changed since it was checked: read data files with fs, do not import them. The version before stays`
+                  : `${name} changed since it was checked: the version before stays, and the new files are a new save`,
+        );
+    }
+
+    // A new file of its own: only while a version whose saves go live with no card loads. Once it is live, a file that
+    // the check did not read never loads.
+    if (want === undefined && (expected.state.live || !(expected.open || expected.record))) {
+        throw new Error(
+            `${name} is not one of the files that were checked before this load: the version before stays, and the new files are a new save`,
+        );
+    }
+
+    const known = expected.trace.has(key);
+
+    expected.trace.set(key, { real: actual, digest });
+
+    // A late import of a checked file: the approval record keeps it too.
+    if (!known && expected.state.live) {
+        expected.state.late?.();
+    }
+}
+
+/** What each own file that a drop-in's load imported loaded as (Node keeps it), by URL; and what each file imported. */
+const loadedFiles = new Map<string, Traced>();
+const importsOf = new Map<string, Set<string>>();
+
+/** The newest load's check of each module, by folder and name: what a file shared across loads checks against. */
+const latest = new Map<string, Expected>();
+
+/**
+ * What a file checks against: its load's, or, for a file that Node keeps across loads (no version in its URL), the
+ * newest load's of its module.
+ */
+function expectedFor(owner: Owner | undefined, url: string | undefined): Expected | undefined {
+    if (
+        owner === undefined ||
+        (owner.expected !== undefined && url !== undefined && /[?&]v=/.test(url))
+    ) {
+        return owner?.expected;
+    }
+
+    // Also a file that the module reaches by its own path (`createRequire(import.meta.filename)`).
+    return latest.get(`${owner.scope.directory}\0${owner.module}`) ?? owner.expected;
+}
+
+/** Check and trace a file that runs from Node's cache, and the files that it imported, with what loaded then. */
+function traceCached(expected: Expected, url: string, seen = new Set<string>()): void {
+    const was = loadedFiles.get(url);
+
+    if (was === undefined || seen.has(url) || !ownFile(expected, was.real)) {
+        return;
+    }
+
+    seen.add(url);
+
+    // Node runs what it loaded: for a version that loads, the file on disk must still be that. A running version keeps
+    // what it loaded and approved: an edit on disk is for its next load.
+    if (!expected.state.live && sha(readFileOr(was.real)) !== was.digest) {
+        throw new Error(restartMessage(was.real));
+    }
+
+    checkTraced(expected, was.real, was.digest, true);
+
+    for (const child of importsOf.get(url) ?? []) {
+        traceCached(expected, child, seen);
+    }
+}
+
+/** A file that Node keeps from an earlier load changed on disk. */
+function restartMessage(name: string): string {
+    return `${name} changed, and Node keeps the version that it loaded first: restart Pi Pocket to load the changed ${name}. The version before stays`;
+}
+
+const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+function readFileOr(path: string): Uint8Array {
+    try {
+        return readFileSync(path);
+    } catch {
+        return new Uint8Array();
+    }
+}
+
 const scopes = new Map<string, Scope>();
+/**
+ * The owner of each file that a load addresses with a version, also by its plain address (path key): a `require` from
+ * it names it with no version.
+ */
+const plainOwners = new Map<string, Owner>();
+
+/** Remember the owner of a versioned address, and by its plain address. */
+function own(url: string, owner: Owner): void {
+    owners.set(url, owner);
+    plainOwners.set(pathKey(url.split(/[?#]/)[0]!), owner);
+}
+
 const owners = new Map<string, Owner>();
 let registered = false;
 
 function ownerOf(url: string): Owner | undefined {
-    const known = owners.get(url);
+    const known = owners.get(url) ?? plainOwners.get(pathKey(url));
 
     if (known !== undefined) {
         return known;
@@ -44,10 +256,390 @@ function ownerOf(url: string): Owner | undefined {
     return undefined;
 }
 
+/** Only the loader starts a version. An arbitrary file address or query cannot start one. */
+export function dropInEntry(directory: string, file: string, version: string): string {
+    const url = `${pathToFileURL(join(directory, file)).href}?v=${version}`;
+    const root = new URL("./", url).href;
+    const scope = scopes.get(root);
+
+    if (scope !== undefined) {
+        own(url, { scope, module: file.slice(0, -3), root, version });
+    }
+
+    return url;
+}
+
+/**
+ * Bind a load from the folder to the bytes that its check read: each own file and shared helper that it imports must
+ * have this digest, by name in the folder. Else its import fails.
+ */
+export function expectSources(
+    url: string,
+    capture: {
+        readonly sources: ReadonlyMap<string, string>;
+        readonly late: ReadonlyMap<string, string>;
+        readonly sourcePaths: ReadonlyMap<string, string>;
+        readonly trace: Map<string, Traced>;
+        readonly record: boolean;
+        readonly open: boolean;
+        readonly state: { live: boolean; late?: () => void };
+    },
+    directory: string,
+    module: string,
+): () => void {
+    const owner = owners.get(url);
+
+    // Node keeps what it loaded by `require` (and an ESM file with no version) for the whole process: Pi Pocket never
+    // makes it forget. A file of this check that Node keeps with other bytes needs a restart.
+    for (const was of loadedFiles.values()) {
+        const now = capture.sources.get(pathKey(was.real));
+
+        if (now !== undefined && now !== was.digest) {
+            throw new Error(restartMessage(relative(directory, was.real)));
+        }
+    }
+
+    if (owner === undefined) {
+        return () => {};
+    }
+
+    const name = `${owner.scope.directory}\0${owner.module}`;
+    const before = latest.get(name);
+    const expected: Expected = {
+        // New files that its check did not digest (its JSON) only for a version that may add files.
+        digests: new Map([...capture.late, ...capture.sources]),
+        folder: pathKey(realOf(directory) ?? directory),
+        module,
+        paths: capture.sourcePaths,
+        record: capture.record,
+        open: capture.open,
+        state: capture.state,
+        trace: capture.trace,
+    };
+
+    owner.expected = expected;
+    latest.set(name, expected);
+
+    // A load that fails: the check of the version before is the newest again, and nothing loads with this one.
+    return () => {
+        if (capture.state.live) {
+            return;
+        }
+
+        capture.state.live = true;
+
+        if (latest.get(name) === owner.expected) {
+            if (before === undefined) {
+                latest.delete(name);
+            } else {
+                latest.set(name, before);
+            }
+        }
+    };
+}
+
+/** Whether `real` is what Node loads for the folder `folder`: its `index.<ext>`, or its `package.json` `main`. */
+function folderEntry(folder: string, real: string): boolean {
+    try {
+        if (!statSync(folder).isDirectory()) {
+            return false;
+        }
+    } catch {
+        return false;
+    }
+
+    if (pathKey(dirname(real)) === pathKey(folder) && /^index\.[^.]+$/i.test(basename(real))) {
+        return true;
+    }
+
+    try {
+        const manifest = JSON.parse(readFileSync(join(folder, "package.json"), "utf8")) as {
+            main?: unknown;
+        };
+        const main = manifest.main;
+
+        return (
+            typeof main === "string" &&
+            ["", ".js", ".cjs", ".json"].some(
+                (ext) => pathKey(realOf(join(folder, main + ext)) ?? "") === pathKey(real),
+            )
+        );
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * The check of 1 import of a drop-in's file (`specifier` from `parentURL`, resolved to `resolvedUrl`): an own path still
+ * leads to the file that the check bound it to, and an own file that Node keeps from an earlier load is compared.
+ */
+function checkResolved(
+    specifier: string,
+    parentURL: string | undefined,
+    parent: Owner | undefined,
+    resolvedUrl: string,
+): void {
+    // Node resolves symlinks before the next parentURL. Follow only imports inside extension source
+    // trees, not arbitrary shared dependencies: a shared helper can also run on behalf of core.
+    const requestedUrl = specifier.startsWith("file:")
+        ? specifier
+        : parent !== undefined && specifier.startsWith(".")
+          ? new URL(specifier, parentURL).href
+          : parent !== undefined && isAbsolute(specifier)
+            ? pathToFileURL(specifier).href
+            : undefined;
+    const requested =
+        requestedUrl === undefined
+            ? undefined
+            : parent !== undefined && requestedUrl.startsWith(parent.root)
+              ? parent
+              : ownerOf(requestedUrl);
+    const owner =
+        parent !== undefined && resolvedUrl.startsWith(parent.root)
+            ? parent
+            : (requested ?? ownerOf(resolvedUrl));
+    const expected = expectedFor(parent, parentURL);
+
+    // Fail closed: a module of a checked folder imports a file of its own, and no check of it is known
+    // (not a staged version, whose files the stage serves).
+    if (
+        expected === undefined &&
+        parent?.scope.checked === true &&
+        parent.stage === undefined &&
+        resolvedUrl.startsWith("file:")
+    ) {
+        const real = realOf(fileURLToPath(resolvedUrl));
+
+        if (
+            real !== undefined &&
+            ownFile(
+                {
+                    folder: pathKey(realOf(fileURLToPath(parent.scope.directory)) ?? ""),
+                    module: parent.module,
+                } as Expected,
+                real,
+            )
+        ) {
+            throw new Error(
+                `${specifier} was not checked before this load: the version before stays`,
+            );
+        }
+    }
+
+    if (expected !== undefined && resolvedUrl.startsWith("file:")) {
+        const resolvedReal = realOf(fileURLToPath(resolvedUrl));
+
+        const lexical =
+            requestedUrl?.startsWith("file:") === true
+                ? fileURLToPath(requestedUrl).split(/[?#]/)[0]!
+                : undefined;
+
+        // An own path binds to the target that it had at the check: a link that points elsewhere now is refused, also
+        // to another checked file. Paths outside the module are trusted.
+        if (lexical !== undefined && ownFile(expected, lexical)) {
+            // With the extension that Node added (`require("./tool")` of `tool.js`), as the check bound it.
+            const added = resolvedReal === undefined ? "" : extname(resolvedReal);
+            const path =
+                !expected.paths.has(pathKey(lexical)) &&
+                expected.paths.has(pathKey(lexical + added))
+                    ? lexical + added
+                    : lexical;
+            const requestedPath = pathKey(path);
+            const requestedActual = realOf(path);
+            const bound = expected.paths.get(requestedPath);
+
+            if (
+                bound !== undefined &&
+                (requestedActual === undefined || bound !== pathKey(requestedActual))
+            ) {
+                throw new Error(
+                    `${specifier} leads to another file than the one that was checked before this load: the version before stays`,
+                );
+            }
+
+            if (
+                requestedActual !== undefined &&
+                resolvedReal !== undefined &&
+                pathKey(requestedActual) !== pathKey(resolvedReal) &&
+                !folderEntry(requestedActual, resolvedReal)
+            ) {
+                throw new Error(
+                    `${specifier} changed since it was checked: the version before stays`,
+                );
+            }
+        }
+
+        // An own file that Node loaded before runs from its cache: no load follows, so it is checked and traced here,
+        // with what loaded then, and so are the own files that it imported.
+        if (resolvedReal !== undefined && ownFile(expected, resolvedReal)) {
+            traceCached(expected, resolvedUrl);
+
+            // Each own file that this load imports: checked when it loads.
+            const known = owners.get(resolvedUrl);
+
+            if (known === undefined) {
+                const from = owner ?? parent!;
+
+                owners.set(resolvedUrl, {
+                    scope: from.scope,
+                    module: from.module,
+                    root:
+                        owner !== undefined && resolvedUrl.startsWith(owner.root)
+                            ? owner.root
+                            : new URL("./", resolvedUrl).href,
+                    expected,
+                });
+            } else if (!loadedFiles.has(resolvedUrl)) {
+                known.expected = expected;
+            }
+
+            if (parentURL !== undefined) {
+                const children = importsOf.get(parentURL) ?? new Set<string>();
+
+                children.add(resolvedUrl);
+                importsOf.set(parentURL, children);
+            }
+        }
+
+        return;
+    }
+
+    if (owner !== undefined && resolvedUrl.startsWith("file:")) {
+        const known = owners.get(resolvedUrl);
+
+        if (known === undefined) {
+            owners.set(resolvedUrl, {
+                scope: owner.scope,
+                module: owner.module,
+                root: resolvedUrl.startsWith(owner.root)
+                    ? owner.root
+                    : new URL("./", resolvedUrl).href,
+                ...(owner.expected !== undefined && { expected: owner.expected }),
+            });
+        } else if (owner.expected !== undefined && known.expected === undefined) {
+            known.expected = owner.expected;
+        }
+    }
+}
+
+/** Only a root helper, never a declaration, test or extension entry. */
+export function sharedHelper(name: string): boolean {
+    return /^_[^/\\]*\.[jt]s$/.test(name) && !/\.(?:d|test)\.ts$/.test(name);
+}
+
+/** Files that can have one address per load. Edits of shipped modules keep their existing TS-only graph. */
+function sourceOf(owner: Owner, name: string): boolean {
+    const parts = name.split("/");
+
+    if (
+        !/\.m?[jt]s$/.test(name) ||
+        /\.(?:test|d)\.m?ts$/.test(name) ||
+        (owner.scope.document !== undefined && !name.endsWith(".ts")) ||
+        parts.some((part) => !part || part.startsWith(".") || part.toLowerCase() === "node_modules")
+    ) {
+        return false;
+    }
+
+    if (name === `${owner.module}.mjs`) {
+        return (owner.serverBundle ??= serverBundle(
+            fileURLToPath(owner.root),
+            owner.module,
+            owner.stage?.files,
+        ));
+    }
+
+    return parts.length > 1
+        ? parts[0] === owner.module
+        : sharedHelper(name) || name === `${owner.module}.ts` || name === `${owner.module}.js`;
+}
+
+/** Follow `_helper.ts`, `<module>/…`, or a cycle back to this entry. Never another module or a package. */
+function localSource(
+    owner: Owner | undefined,
+    parent: string | undefined,
+    specifier: string,
+    resolved?: string,
+    esImport = true,
+    format?: string | null,
+): string | undefined {
+    if (owner?.version === undefined || !/^\.\.?\//.test(specifier)) {
+        return;
+    }
+
+    const url = new URL(specifier, parent);
+
+    // A link resolves to another address. Leave that graph and its cache to Node.
+    if (
+        !url.href.startsWith(owner.scope.directory) ||
+        (resolved !== undefined && resolved !== url.href)
+    ) {
+        return;
+    }
+
+    const path = fileURLToPath(url);
+    const name = path.slice(fileURLToPath(owner.scope.directory).length).split(sep).join("/");
+    const file = `${owner.module}.ts`;
+    // The module's own JSON gets an address per load too, so an edit of it goes live with the next load.
+    // Node does not watch it. CommonJS is kept by `require` for the process: it needs a restart.
+    const data =
+        esImport &&
+        resolved !== undefined &&
+        name.split("/")[0] === owner.module &&
+        /\.json$/i.test(name);
+
+    if (data) {
+        url.search += `${url.search ? "&" : "?"}v=${owner.version}`;
+        own(url.href, owner);
+
+        return url.href;
+    }
+
+    if (!sourceOf(owner, name) || (!(esImport && format !== "commonjs") && !name.endsWith(".ts"))) {
+        return;
+    }
+
+    // Keep watching a missing helper only if its folder still exists and is not a link.
+    if (resolved === undefined) {
+        try {
+            if (realpathSync.native(dirname(path)) !== dirname(path)) {
+                return;
+            }
+        } catch {
+            return;
+        }
+    }
+
+    // For ambiguous .js, Node knows the format only after reading the source. Do not watch a CommonJS helper.
+    if (name !== file && (resolved === undefined || !name.endsWith(".js"))) {
+        owner.scope.helper(file, owner.version, path);
+    }
+
+    if (resolved !== undefined) {
+        // Keep the author's query and fragment intact.
+        url.search += `${url.search ? "&" : "?"}v=${owner.version}`;
+        own(url.href, owner);
+
+        return url.href;
+    }
+}
+
 /** Add one loader's drop-in folder. The native hook also follows explicitly symlinked extension source files. */
-export function documentImports(directory: string, report: (message: string) => void): () => void {
+export function documentImports(
+    directory: string,
+    report: Scope["report"],
+    helper: Scope["helper"],
+    document?: Scope["document"],
+    checked = false,
+) {
     const folder = pathToFileURL(directory.endsWith(sep) ? directory : directory + sep).href;
-    const scope: Scope = { directory: folder, report, warned: new Set() };
+    const scope: Scope = {
+        directory: folder,
+        report,
+        warned: new Set(),
+        helper,
+        document,
+        checked,
+    };
 
     scopes.set(folder, scope);
 
@@ -57,8 +649,13 @@ export function documentImports(directory: string, report: (message: string) => 
                 const parent =
                     context.parentURL === undefined ? undefined : ownerOf(context.parentURL);
 
+                // Resolve the public API against the running package, never a second copy near the drop-in.
+                if (parent !== undefined && specifier.startsWith("pi-pocket/api/")) {
+                    return nextResolve(specifier, { ...context, parentURL: appUrl });
+                }
+
                 if (specifier === "@earendil-works/pi-durable" && parent !== undefined) {
-                    const target = new URL(compatUrl);
+                    const target = new URL(parent.scope.document ? editUrl : compatUrl);
 
                     target.searchParams.set("folder", parent.scope.directory);
                     target.searchParams.set("module", parent.module);
@@ -66,15 +663,26 @@ export function documentImports(directory: string, report: (message: string) => 
                     return { url: target.href, shortCircuit: true };
                 }
 
-                if (specifier === "@earendil-works/pi-ai" && parent !== undefined) {
+                if (
+                    specifier === "@earendil-works/pi-ai" &&
+                    parent !== undefined &&
+                    parent.scope.document === undefined
+                ) {
                     return { url: piAiUrl, shortCircuit: true };
                 }
 
                 let resolved: ReturnType<typeof nextResolve>;
+                const esImport =
+                    parent?.version !== undefined &&
+                    Array.from(context.conditions).includes("import");
 
                 try {
                     resolved = nextResolve(specifier, context);
                 } catch (error) {
+                    if ((error as NodeJS.ErrnoException).code === "ERR_MODULE_NOT_FOUND") {
+                        localSource(parent, context.parentURL, specifier, undefined, esImport);
+                    }
+
                     // Where links are blocked, the drop-in folder has no `node_modules` link to Pi Pocket's packages:
                     // resolve as Pi Pocket itself does. A package the drop-in has of its own resolved above.
                     if (
@@ -95,34 +703,84 @@ export function documentImports(directory: string, report: (message: string) => 
                     }
                 }
 
-                // Node resolves symlinks before the next parentURL. Follow only imports inside extension source
-                // trees, not arbitrary shared dependencies: a shared helper can also run on behalf of core.
-                const requestedUrl = specifier.startsWith("file:")
-                    ? specifier
-                    : parent !== undefined && specifier.startsWith(".")
-                      ? new URL(specifier, context.parentURL).href
-                      : undefined;
-                const requested =
-                    requestedUrl === undefined
-                        ? undefined
-                        : parent !== undefined && requestedUrl.startsWith(parent.root)
-                          ? parent
-                          : ownerOf(requestedUrl);
-                const owner =
-                    parent !== undefined && resolved.url.startsWith(parent.root)
-                        ? parent
-                        : (requested ?? ownerOf(resolved.url));
+                const local = localSource(
+                    parent,
+                    context.parentURL,
+                    specifier,
+                    resolved.url,
+                    esImport,
+                    resolved.format,
+                );
 
-                if (owner !== undefined && resolved.url.startsWith("file:")) {
-                    owners.set(
-                        resolved.url,
-                        resolved.url.startsWith(owner.root)
-                            ? owner
-                            : { ...owner, root: new URL("./", resolved.url).href },
+                if (local !== undefined) {
+                    return { ...resolved, url: local };
+                }
+
+                checkResolved(specifier, context.parentURL, parent, resolved.url);
+
+                return resolved;
+            },
+            load(url, context, nextLoad) {
+                const loaded = nextLoad(url, context);
+                const owner = owners.get(url);
+
+                const expected = expectedFor(owner, url);
+
+                // The checked bytes only, for every format (ESM, CommonJS, JSON): fail closed (`checkedBytes`).
+                if (expected !== undefined && url.startsWith("file:")) {
+                    const source = loaded.source;
+                    const given =
+                        source == null
+                            ? undefined
+                            : typeof source === "string"
+                              ? Buffer.from(source)
+                              : source instanceof ArrayBuffer
+                                ? new Uint8Array(source)
+                                : new Uint8Array(
+                                      source.buffer,
+                                      source.byteOffset,
+                                      source.byteLength,
+                                  );
+                    const path = fileURLToPath(url);
+                    const bytes = checkedBytes(expected, path, given);
+
+                    if (bytes !== undefined) {
+                        const traced = expected.trace.get(pathKey(realOf(path) ?? path))!;
+
+                        // What Node keeps, by address: a file with no version in its address stays for the process.
+                        if (!/[?&]v=/.test(url)) {
+                            loadedFiles.set(url, traced);
+                        }
+                    }
+
+                    // Node reads a CommonJS source itself: give it the checked bytes instead.
+                    if (bytes !== undefined && given === undefined) {
+                        return { ...loaded, source: bytes };
+                    }
+                }
+
+                if (
+                    owner?.version !== undefined &&
+                    loaded.format === "module" &&
+                    fileURLToPath(url).endsWith(".js")
+                ) {
+                    const source = loaded.source;
+                    const bytes =
+                        source == null || typeof source === "string"
+                            ? (source ?? undefined)
+                            : source instanceof ArrayBuffer
+                              ? new Uint8Array(source)
+                              : new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+
+                    owner.scope.helper(
+                        `${owner.module}.ts`,
+                        owner.version,
+                        fileURLToPath(url),
+                        bytes,
                     );
                 }
 
-                return resolved;
+                return loaded;
             },
         });
         registered = true;
@@ -141,6 +799,230 @@ export function documentImports(directory: string, report: (message: string) => 
     };
 }
 
+/** The source snapshot belongs to one attempted load, never to the current files on disk. */
+interface StagedSources {
+    files: ReadonlyMap<string, Uint8Array>;
+    covered: ReadonlySet<string>;
+    used: Set<string>;
+    addresses: number;
+    bytes: number;
+}
+
+let stagesHooked = false;
+
+/**
+ * Resolve at the real module-relative addresses, but load only the captured sources. After setup, release all the
+ * bytes. The version can still use the addresses that Node cached, never a fresh read of another version from disk.
+ */
+export function stagedEntry(
+    directory: string,
+    file: string,
+    version: string,
+    files: ReadonlyMap<string, Uint8Array>,
+    shared: ReadonlyMap<string, Uint8Array>,
+): { url: string; used: ReadonlySet<string>; stop: () => void } {
+    const url = dropInEntry(directory, file, version);
+    const owner = owners.get(url);
+
+    if (owner === undefined) {
+        throw new Error("The drop-in folder is no longer loaded.");
+    }
+
+    const used = new Set<string>();
+    const sources = new Map([...files, ...shared]);
+
+    owner.stage = {
+        files: sources,
+        covered: new Set(sources.keys()),
+        used,
+        addresses: 1,
+        bytes: 0,
+    };
+    hookStages();
+
+    return {
+        url,
+        used,
+        stop: () => {
+            // Keep a closed marker, not a source manifest, on the version's cached addresses.
+            owner.stage = null;
+        },
+    };
+}
+
+/** Respect an explicit package type in the snapshot. For ambiguous .js, check for ES syntax without running it. */
+function isModule(stage: StagedSources, name: string, source: Uint8Array): boolean {
+    if (/\.m[jt]s$/.test(name)) {
+        return true;
+    }
+
+    for (let folder = posix.dirname(name); folder !== "."; folder = posix.dirname(folder)) {
+        const manifest = stage.files.get(`${folder}/package.json`);
+
+        if (manifest) {
+            const { type } = JSON.parse(Buffer.from(manifest).toString("utf8"));
+
+            if (type === "module" || type === "commonjs") {
+                return type === "module";
+            }
+
+            break;
+        }
+    }
+
+    if (name.endsWith(".ts")) {
+        return true;
+    }
+
+    try {
+        compileFunction(Buffer.from(source).toString("utf8"), [
+            "exports",
+            "require",
+            "module",
+            "__filename",
+            "__dirname",
+        ]);
+
+        return false;
+    } catch (error) {
+        if (!(error instanceof SyntaxError)) {
+            throw error;
+        }
+
+        // The ES loader still checks that the module parses.
+        return true;
+    }
+}
+
+/** How a staged file loads: TypeScript, JavaScript, or the module's own JSON. */
+function stagedFormat(name: string): string {
+    return /\.json$/i.test(name) ? "json" : name.endsWith("ts") ? "module-typescript" : "module";
+}
+
+/** The hooks run before the ones above, and only from the first staged version on. */
+function hookStages(): void {
+    if (stagesHooked) {
+        return;
+    }
+
+    stagesHooked = true;
+
+    const nameIn = (owner: Owner, url: string) =>
+        relative(fileURLToPath(owner.root), fileURLToPath(url)).split(sep).join("/");
+    const late = () =>
+        new Error(
+            "Import local helpers during setup: a staged version cannot first load one later.",
+        );
+
+    registerHooks({
+        resolve(specifier, context, nextResolve) {
+            const parent =
+                context.parentURL === undefined ? undefined : owners.get(context.parentURL);
+            // The loader enters by absolute URL. From inside that graph even a known URL must not switch versions.
+            const entry = parent?.stage === undefined ? owners.get(specifier) : undefined;
+            const owner = entry ?? parent;
+
+            if (owner?.stage === undefined) {
+                return nextResolve(specifier, context);
+            }
+
+            if (isBare(specifier) || specifier.startsWith("node:")) {
+                const resolved = nextResolve(specifier, context);
+
+                // A package self-reference cannot smuggle an unversioned local source into this load.
+                if (
+                    resolved.url.startsWith(owner.root) &&
+                    !nameIn(owner, resolved.url).split("/").includes("node_modules")
+                ) {
+                    throw new Error(
+                        "Use a relative import for a staged helper, not a package alias.",
+                    );
+                }
+
+                return resolved;
+            }
+
+            if (entry === undefined && !/^\.\.?\//.test(specifier)) {
+                throw new Error("A staged local import must use ./ or ../ within the drop-in.");
+            }
+
+            const url = new URL(specifier, context.parentURL);
+            const name = nameIn(owner, url.href);
+            const stage = owner.stage;
+
+            if (entry === undefined) {
+                url.search += `${url.search ? "&" : "?"}v=${owner.version}`;
+            }
+
+            if (stage === null) {
+                if (owners.get(url.href) !== owner) {
+                    throw late();
+                }
+            } else {
+                // Its own JSON loads from the stage too.
+                const json = /\.json$/i.test(name) && name.split("/")[0] === owner.module;
+
+                if (!(sourceOf(owner, name) || json) || !stage.files.has(name)) {
+                    throw new Error(
+                        "The server imports a file outside the staged ES helpers. Use relative .ts or .js imports.",
+                    );
+                }
+
+                const known = owners.get(url.href);
+
+                if (known !== undefined && known !== owner) {
+                    throw new Error("A helper address already belongs to a different load.");
+                }
+
+                if (known === undefined) {
+                    if (++stage.addresses > MAX_FILES) {
+                        throw new Error(
+                            "Too many distinct helper addresses in this staged version.",
+                        );
+                    }
+
+                    own(url.href, owner);
+                }
+            }
+
+            return { url: url.href, format: stagedFormat(name), shortCircuit: true };
+        },
+        load(url, context, nextLoad) {
+            const owner = owners.get(url);
+
+            if (owner?.stage === undefined) {
+                return nextLoad(url, context);
+            }
+
+            const name = nameIn(owner, url);
+            const source = owner.stage?.files.get(name);
+
+            if (owner.stage === null || source === undefined) {
+                throw late();
+            }
+
+            // Query and fragment variants can make Node load a single source many times. Count those bytes too.
+            owner.stage.bytes += source.byteLength;
+
+            if (owner.stage.bytes > MAX_TOTAL_BYTES) {
+                throw new Error("Too much helper source in this staged version.");
+            }
+
+            if (sharedHelper(name)) {
+                checkNames(name, Buffer.from(source), owner.stage.covered, owner.module);
+            }
+
+            if (stagedFormat(name) !== "json" && !isModule(owner.stage, name, source)) {
+                throw new Error("A staged helper needs ES module syntax, not CommonJS.");
+            }
+
+            owner.stage.used.add(name);
+
+            return { format: stagedFormat(name), source, shortCircuit: true };
+        },
+    });
+}
+
 /** Report each missing policy once per module and document kind in this loader. */
 export function reportCheckpointDefault(compatModule: string, kind: string): void {
     const url = new URL(compatModule);
@@ -154,4 +1036,9 @@ export function reportCheckpointDefault(compatModule: string, kind: string): voi
 
     scope.warned.add(key);
     scope.report(`${module}: document ${kind} has no checkpointWhen; Pi Pocket uses deltas only`);
+}
+
+/** Throw when an edit of a built-in module may not define this document. */
+export function checkEditDocument(module: string, kind: string, version: number): void {
+    scopes.get(new URL(module).searchParams.get("folder") ?? "")?.document?.(kind, version);
 }

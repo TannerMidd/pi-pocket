@@ -18,6 +18,7 @@ import { type ConversationId, UsageDoc } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
 import type { Attachment } from "../src/server/commands.ts";
 import type { User } from "../src/server/config.ts";
+import type { GroupStore } from "../src/server/group-activation.ts";
 import type { LimitTuning } from "../src/server/limit-gate.ts";
 import type { Client } from "../src/server/room.ts";
 
@@ -125,14 +126,25 @@ export async function oldProfile(dataDir: string): Promise<void> {
 /**
  * Open the app on `dataDir` with the scripted model. Opening the same folder again is a restart; `now` moves its clock.
  * A folder with no profile gets an old-style one (`oldProfile`), unless `newProfile` asks for what a new install gets:
- * every feature off, and the walkthrough pending.
+ * the shipped screen defaults, update checks and App changes on, and the walkthrough pending.
  */
 export async function openApp(
     model: ReturnType<typeof scriptedModel>,
     dataDir = join(root, "data"),
     now?: () => number,
     limits?: Partial<LimitTuning>,
-    { newProfile = false, defaultCwd = work }: { newProfile?: boolean; defaultCwd?: string } = {},
+    {
+        newProfile = false,
+        defaultCwd = work,
+        groups,
+        others = [],
+    }: {
+        newProfile?: boolean;
+        defaultCwd?: string;
+        groups?: GroupStore;
+        /** More scripted models, each of another provider. */
+        others?: ReturnType<typeof scriptedModel>[];
+    } = {},
 ): Promise<App> {
     if (!newProfile) {
         await oldProfile(dataDir);
@@ -145,10 +157,15 @@ export async function openApp(
         defaultCwd,
         supervised: false,
         log: () => {},
-        configureModels: (models) => models.registerNativeProvider(model.provider),
+        configureModels: (models) => {
+            for (const { provider } of [model, ...others]) {
+                models.registerNativeProvider(provider);
+            }
+        },
         home,
         ...(now === undefined ? {} : { now }),
         ...(limits === undefined ? {} : { limits }),
+        ...(groups === undefined ? {} : { groups }),
     });
 }
 
@@ -282,4 +299,12 @@ export function cleanUp(): void {
     } catch (error) {
         console.warn(`Could not remove ${root}: ${(error as Error).message}`);
     }
+}
+
+/**
+ * The owner approves the files of a drop-in that is on, as a card's tap or the switch does: for a test that plays the
+ * owner and changes the files itself. The approval rule still applies to everything else.
+ */
+export async function ownerApproves(app: App, file: string): Promise<void> {
+    await app.loader.apply(file);
 }

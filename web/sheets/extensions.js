@@ -1,9 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { browserModuleState } from "../extension-ui.js";
-import { api, closeSheet, store } from "../store.js";
+import { canCustomize, startCustomizing } from "../customize.js";
+import { directory } from "../review.js";
+import { api, attempt, closeSheet, store } from "../store.js";
 import { motionLevel } from "../theme.js";
-import { focusLost, html, Icon, Loader, Sheet, shortPath } from "../ui.js";
+import { focusLost, html, Icon, Loader, Sheet, shortPath, Switch } from "../ui.js";
 import { ModuleInspector, SafeMode } from "./extension-inspector.js";
+import { KnotStore } from "./knot-store.js";
 import { groupOrder, iconOf, libraryRows, matchesRow } from "./extension-library-model.js";
 
 const GUIDE = "https://tannermidd.github.io/pi-pocket/docs/extensions/first-extension/";
@@ -51,6 +54,54 @@ function LibraryRow({ row, current, select }) {
     </button>`;
 }
 
+/**
+ * "Let Pi update this app" (design §2.4 rule 7), for the owner: on by default for a local app. Turning it on for an app
+ * from npm, the gallery or a build asks first, and says what it allows.
+ */
+const TRUST =
+    "It came from npm, the gallery or a build. Pi's edits of its files then go live after a trial, with no card, and its server code runs with your rights. New releases and wider powers still ask.";
+
+function AppUpdates({ app, onChanged }) {
+    const [busy, setBusy] = useState(false);
+    const [asking, setAsking] = useState(false);
+
+    const set = (on) => {
+        setBusy(true);
+        setAsking(false);
+        attempt(() => api(`apps/${encodeURIComponent(app.key)}/pi-updates`, { on }))
+            .then(onChanged)
+            .finally(() => setBusy(false));
+    };
+
+    const toggle = () => (app.on || app.local ? set(!app.on) : setAsking(!asking));
+
+    return html`<div class="ext-inspector-toggle setting" data-part="app-pi-updates">
+            <div class="grow">
+                <div>Let Pi update this app</div>
+                <div class="small muted">${app.name}: ${app.members.join(", ")}</div>
+            </div>
+            <${Switch}
+                on=${app.on}
+                disabled=${busy}
+                label=${`Let Pi update ${app.name}: ${app.on ? "on" : "off"}`}
+                onChange=${toggle}
+            />
+        </div>
+        ${
+            asking &&
+            html`<div class="ext-confirm" role="alertdialog" aria-label=${`Let Pi update ${app.name}?`}>
+                <strong>${`Let Pi update ${app.name}?`}</strong>
+                <span>${TRUST}</span>
+                <div class="sheet-actions">
+                    <button class="button small" onClick=${() => setAsking(false)}>Not now</button>
+                    <button class="button small primary" disabled=${busy} onClick=${() => set(true)}>
+                        Let Pi update
+                    </button>
+                </div>
+            </div>`
+        }`;
+}
+
 export function ExtensionsSheet(props) {
     return html`<${Sheet}
         title="Extensions"
@@ -79,6 +130,7 @@ export function ExtensionsContent({
     galleryProblem,
 }) {
     const [data, setData] = useState(null);
+    const [apps, setApps] = useState([]);
     const [error, setError] = useState(null);
     const [query, setQuery] = useState(bookmark?.from?.query ?? "");
     const [filter, setFilter] = useState(bookmark?.from?.filter ?? "All");
@@ -104,9 +156,14 @@ export function ExtensionsContent({
 
         try {
             const answer = await api("extensions", undefined, { signal: request.signal });
+            // The owner's switch for each app. Another person, or an older server, has none.
+            const found = owner
+                ? await api("apps", undefined, { signal: request.signal }).catch(() => null)
+                : null;
 
             if (!request.signal.aborted) {
                 setData(answer);
+                setApps(found?.apps ?? []);
                 setError(null);
             }
         } catch (failure) {
@@ -317,6 +374,27 @@ export function ExtensionsContent({
         }
     };
 
+    const sheet = store.state.sheet;
+    const listed = (plain) =>
+        directory(
+            "extensions",
+            visible.map((entry) => ({
+                id: entry.file,
+                label: entry.title,
+                group: entry.group,
+                detail: entry.state,
+                current: entry.file === row?.file,
+                visit: () => select(entry),
+            })),
+            plain,
+            {
+                instance: sheet,
+                current: () =>
+                    store.state.sheet === sheet && !store.state.auth && !store.state.launcher,
+                close: closeSheet,
+            },
+        );
+
     return html`<div ref=${root} class=${`extension-library ${selected ? "has-selection" : ""}`}>
         <div class="library-list" onKeyDown=${step}>
             <div class="library-tools">
@@ -344,14 +422,16 @@ export function ExtensionsContent({
             </div>
             <div ref=${groups} class="library-groups">
                 <${SafeMode} />
+                <${KnotStore} />
                 ${error && html`<div class="error-box small">${error} <button class="link" onClick=${load}>Retry</button></div>`}
                 ${!data && !error && html`<${Loader} label="Loading extensions" />`}
-                ${groupOrder.map((group) => {
-                    const members = visible.filter((each) => each.group === group);
+                ${listed(
+                    groupOrder.map((group) => {
+                        const members = visible.filter((each) => each.group === group);
 
-                    return (
-                        members.length > 0 &&
-                        html`<section key=${group} class="library-group">
+                        return (
+                            members.length > 0 &&
+                            html`<section key=${group} class="library-group">
                         <h3>${group}</h3>
                         ${members.map(
                             (each) => html`<${LibraryRow}
@@ -362,8 +442,9 @@ export function ExtensionsContent({
                         />`,
                         )}
                     </section>`
-                    );
-                })}
+                        );
+                    }),
+                )}
                 ${
                     themes.length > 0 &&
                     renderThemes(themes, theme, (name) => {
@@ -378,7 +459,13 @@ export function ExtensionsContent({
                     data?.dropIns &&
                     html`<details class="library-guide">
                     <summary>Add your own extension</summary>
-                    <p>Put a <code>.ts</code> module in <code>${shortPath(data.dropIns, store.state.server?.home)}</code>. It stays off until you enable it.</p>
+                    ${
+                        canCustomize() &&
+                        html`<button class="button" onClick=${() => attempt(() => startCustomizing())}>
+                            <${Icon} name="sparkle" size=${14} /> Make one with Pi
+                        </button>`
+                    }
+                    <p>Or put a <code>.ts</code> module in <code>${shortPath(data.dropIns, store.state.server?.home)}</code>. It stays off until you enable it.</p>
                     <a
                         class="link"
                         href=${GUIDE}
@@ -419,6 +506,16 @@ export function ExtensionsContent({
                     ? renderGalleryDetail(item, row?.module, management)
                     : management ||
                       html`<p class="library-empty">${selected && data ? "This extension is no longer listed." : "Choose an extension to see its details."}</p>`
+            }
+            ${
+                owner &&
+                row &&
+                apps
+                    .filter((each) => each.members.includes(row.file))
+                    .map(
+                        (each) =>
+                            html`<${AppUpdates} key=${each.key} app=${each} onChanged=${load} />`,
+                    )
             }
         </section>
     </div>`;

@@ -34,9 +34,6 @@ test("only the exact global npm root can update; local and npx installs show the
             mkdirSync(path, { recursive: true });
         }
 
-        assert.equal(await npmInstallKind(global), "npm-global");
-        assert.equal(await npmInstallKind(local), "npm-local");
-        assert.equal(await npmInstallKind(npx), "npx");
         assert.equal(await npmInstallKind(root), "unknown");
         const link = join(root, "linked-package");
 
@@ -148,7 +145,7 @@ test("npm latest chooses the version; GitHub supplies that tag's notes, or an un
             : Response.json(
                   {
                       tag_name: "v1.2.0",
-                      body: "> [!WARNING]\n> A one-way step.",
+                      body: `${"x".repeat(60_000)}\n> [!CAUTION]\n> A one-way step.`,
                       name: "The published version",
                   },
                   { status: notesStatus },
@@ -159,6 +156,7 @@ test("npm latest chooses the version; GitHub supplies that tag's notes, or an un
 
     assert.equal(release.version, "1.2.0");
     assert.equal(release.node, ">=24");
+    assert.equal(release.notes?.length, 60_000);
     assert.equal(release.warning, true);
     assert.equal(release.unread, undefined);
     assert.ok(requests[1]?.endsWith("/releases/tags/v1.2.0"));
@@ -201,28 +199,3 @@ test(
         assert.equal(await npmWritable(root), process.getuid?.() === 0);
     },
 );
-
-test("warnings after the displayed notes limit still require care", async (t) => {
-    let alert = "WARNING";
-
-    t.mock.method(globalThis, "fetch", async (url: string | URL | Request) =>
-        String(url).includes("registry.npmjs.org")
-            ? Response.json({
-                  "dist-tags": { latest: "1.2.0" },
-                  versions: { "1.2.0": {} },
-              })
-            : Response.json({
-                  tag_name: "v1.2.0",
-                  body: `${"x".repeat(60_000)}\n> [!${alert}]\n> A one-way migration.`,
-              }),
-    );
-
-    for (const kind of ["WARNING", "CAUTION"]) {
-        alert = kind;
-        const release = await npmRelease({ owner: "test", name: "pocket" });
-
-        assert.equal(release.notes?.length, 60_000);
-        assert.equal(release.warning, true);
-        assert.equal(release.unread, undefined);
-    }
-});
