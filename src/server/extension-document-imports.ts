@@ -169,7 +169,8 @@ function checkTraced(expected: Expected, actual: string, digest: string, cached 
 
         // A package file (under a `node_modules` folder) that a running version first loads late, in a function: accepted,
         // and it joins the record. Package bytes are trusted on their first load (the lead's decision, round 11).
-        const lazyPackage = !own && expected.state.live && key.split(sep).includes("node_modules");
+        // Also in the module's own `node_modules` folder (Opus round 12).
+        const lazyPackage = expected.state.live && key.split(sep).includes("node_modules");
 
         // New code from outside the module: only the owner approves it. A new file of its own: only while a version
         // whose saves go live with no card loads. Once it is live, a file that the check did not read never loads.
@@ -177,7 +178,7 @@ function checkTraced(expected: Expected, actual: string, digest: string, cached 
             throw new OutsideCode([actual]);
         }
 
-        if (own && (expected.state.live || !(expected.open || expected.record))) {
+        if (own && !lazyPackage && (expected.state.live || !(expected.open || expected.record))) {
             throw new Error(
                 `${name} is not one of the files that were checked before this load: the version before stays, and the new files are a new save`,
             );

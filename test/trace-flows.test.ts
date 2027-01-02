@@ -42,6 +42,15 @@ const kinds = {
 
         return `../outside/fo${id}/u.cjs`;
     },
+    // A package in the first module's own `node_modules` folder (Opus round 12).
+    ownpkg: (id: string) => {
+        const pkg = join(folder, `f${id}0`, "node_modules", `fq${id}`);
+
+        save(join(pkg, "index.js"), LIBRARY("./b.js"));
+        save(join(pkg, "b.js"), "module.exports = { n: 1 };\n");
+
+        return `./f${id}0/node_modules/fq${id}/index.js`;
+    },
     helper: (id: string) => {
         save(join(folder, `_fh${id}.cjs`), LIBRARY(`./_fh${id}b.cjs`));
         save(join(folder, `_fh${id}b.cjs`), "module.exports = { n: 1 };\n");
