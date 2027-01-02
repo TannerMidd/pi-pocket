@@ -43,7 +43,13 @@ import type { User } from "./config.ts";
 import type { ConfigStore, ModuleReach } from "./config.ts";
 import { liveReceipt } from "./dep-receipt.ts";
 import { dropInDigest, fromGallery } from "./dropin-digest.ts";
-import { checkedSources, sourcesDigest, traceDigests, traceNow } from "./checked-sources.ts";
+import {
+    checkedSources,
+    sourcesDigest,
+    traceDigests,
+    traceNow,
+    type Traced,
+} from "./checked-sources.ts";
 import { dropInStoreDisclosure } from "./dropin-store-review.ts";
 import { ERRORS, isMember } from "./dropin-status.ts";
 import { describe, HttpError } from "./errors.ts";
@@ -3413,8 +3419,22 @@ export class Customizations {
         const { digest, powers } = capture;
         // Its saves go live with no card: "Let Pi update this app", or local code in no app.
         const open = key === undefined ? this.#localCode(file) : this.letsPiUpdate(key);
+        const approvedTrace = config.approvedTrace(file) ?? {};
         const pass = (record: boolean) => ({
-            capture: { ...capture, record, open: open || record },
+            capture: {
+                ...capture,
+                record,
+                open: open || record,
+                // A version that adds no files imports its JSON only with the bytes that the owner approved (Opus round 7).
+                late:
+                    open || record
+                        ? capture.late
+                        : new Map(
+                              [...capture.late].filter(
+                                  ([key, digest]) => approvedTrace[key]?.digest === digest,
+                              ),
+                          ),
+            },
         });
 
         if (options.card !== undefined) {
@@ -3648,7 +3668,16 @@ export class Customizations {
             // digest is of its own code files as the check read them, and of the trace.
             if (capture !== undefined && capture.trace.size > 0) {
                 const record = (reach: ModuleReach | undefined) => {
-                    const trace = Object.fromEntries(capture.trace);
+                    // Its own JSON as the check read it (not imported yet): a late import of these bytes loads.
+                    const trace: Record<string, Traced> = Object.fromEntries(
+                        [...capture.late].map(([key, digest]) => [
+                            key,
+                            { real: key, digest, data: true as const },
+                        ]),
+                    );
+
+                    Object.assign(trace, Object.fromEntries(capture.trace));
+
                     const digest = sourcesDigest(
                         new Map([...capture.mine, ...traceDigests(trace)]),
                     );

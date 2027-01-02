@@ -22,6 +22,7 @@ import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { noDirectoryWatch } from "./directory-watch.ts";
+import { activation } from "../src/server/extension-switches.ts";
 import { createHandler } from "../src/server/http.ts";
 
 const data = join(root, "data");
@@ -1450,4 +1451,51 @@ test("Astra round 5: helper-only holds of 2 running members: when the second fai
         '["the owner wrote this"]',
     );
     assert.equal(readFileSync(join(dropIns, "pairone", "new.json"), "utf8"), '["new data"]');
+});
+
+test("Opus round 7: a held save of a module that imports its own JSON goes live with its card", async () => {
+    for (const [module, edit] of [
+        ["qjts", "ts"],
+        ["qjjson", "json"],
+        ["qjboth", "both"],
+    ] as const) {
+        const s = await session();
+        const source = (extra: string) =>
+            `import u from "./${module}/u.json" with { type: "json" };\nexport default (_h: any, web: any) => { web.route("GET", "n", () => u.n${extra}); };\n`;
+
+        mkdirSync(join(dropIns, module), { recursive: true });
+        writeFileSync(join(dropIns, module, "u.json"), '{"n":1}');
+        writeFileSync(
+            join(dropIns, module, "pocket.json"),
+            JSON.stringify({ name: module, app: `ap${module}`, api: 3 }),
+        );
+        writeFileSync(join(dropIns, `${module}.ts`), source(""));
+        await app.setExtensionEnabled(owner(app), `${module}.ts`, true);
+        app.config.setExtensionEnabled(
+            `${module}.ts`,
+            true,
+            activation(app, `${module}.ts`, `ap${module}#1`),
+        );
+        app.config.setPiUpdates(`ap${module}#1`, false);
+
+        if (edit !== "json") {
+            writeFileSync(join(dropIns, `${module}.ts`), source(" + 100"));
+        }
+
+        if (edit !== "ts") {
+            writeFileSync(join(dropIns, module, "u.json"), '{"n":2}');
+        }
+
+        await app.reloadExtension(`${module}.ts`).catch(() => undefined);
+
+        const card = await s.ask({ action: "apply", file: `${module}.ts`, summary: "x" });
+
+        assert.ok(card, card === undefined ? await s.done() : "");
+        assert.equal((await s.tap(card)).status, 200, `${edit}: ${await s.done()}`);
+        await s.done();
+
+        const value = app.webs.live(`${module}.ts`)?.routes[0]?.handle({} as never);
+
+        assert.equal(value, { ts: 101, json: 2, both: 102 }[edit], edit);
+    }
 });

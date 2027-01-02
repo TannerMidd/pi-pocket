@@ -282,17 +282,33 @@ export function expectSources(
     const owner = owners.get(url);
 
     // What `require` keeps of the files that this load checks: forgotten, so that it reads them again (Opus round 6).
+    // A load that fails puts it back (Opus round 7).
+    const forgotten: [string, NodeJS.Module | undefined, Traced | undefined][] = [];
+
     for (const path of Object.keys(appRequire.cache)) {
         const real = realOf(path);
 
         if (real !== undefined && capture.sources.has(pathKey(real))) {
+            const url = pathToFileURL(path).href;
+
+            forgotten.push([path, appRequire.cache[path], loadedFiles.get(url)]);
             delete appRequire.cache[path];
-            loadedFiles.delete(pathToFileURL(path).href);
+            loadedFiles.delete(url);
         }
     }
 
+    const putBack = () => {
+        for (const [path, kept, loaded] of forgotten) {
+            appRequire.cache[path] = kept;
+
+            if (loaded !== undefined) {
+                loadedFiles.set(pathToFileURL(path).href, loaded);
+            }
+        }
+    };
+
     if (owner === undefined) {
-        return () => {};
+        return putBack;
     }
 
     const name = `${owner.scope.directory}\0${owner.module}`;
@@ -301,10 +317,7 @@ export function expectSources(
     owner.expected = latest
         .set(name, {
             // New files that its check did not digest (its JSON) only for a version that may add files.
-            digests:
-                capture.open || capture.record
-                    ? new Map([...capture.late, ...capture.sources])
-                    : capture.sources,
+            digests: new Map([...capture.late, ...capture.sources]),
             folder: pathKey(realOf(directory) ?? directory),
             module,
             paths: capture.sourcePaths,
@@ -322,6 +335,7 @@ export function expectSources(
         }
 
         capture.state.live = true;
+        putBack();
 
         if (latest.get(name) === owner.expected) {
             if (before === undefined) {
@@ -822,6 +836,11 @@ function isModule(stage: StagedSources, name: string, source: Uint8Array): boole
     }
 }
 
+/** How a staged file loads: TypeScript, JavaScript, or the module's own JSON. */
+function stagedFormat(name: string): string {
+    return /\.json$/i.test(name) ? "json" : name.endsWith("ts") ? "module-typescript" : "module";
+}
+
 /** The hooks run before the ones above, and only from the first staged version on. */
 function hookStages(): void {
     if (stagesHooked) {
@@ -882,7 +901,10 @@ function hookStages(): void {
                     throw late();
                 }
             } else {
-                if (!sourceOf(owner, name) || !stage.files.has(name)) {
+                // Its own JSON loads from the stage too (Opus round 7).
+                const json = /\.json$/i.test(name) && name.split("/")[0] === owner.module;
+
+                if (!(sourceOf(owner, name) || json) || !stage.files.has(name)) {
                     throw new Error(
                         "The server imports a file outside the staged ES helpers. Use relative .ts or .js imports.",
                     );
@@ -905,11 +927,7 @@ function hookStages(): void {
                 }
             }
 
-            return {
-                url: url.href,
-                format: name.endsWith("ts") ? "module-typescript" : "module",
-                shortCircuit: true,
-            };
+            return { url: url.href, format: stagedFormat(name), shortCircuit: true };
         },
         load(url, context, nextLoad) {
             const owner = owners.get(url);
@@ -936,17 +954,13 @@ function hookStages(): void {
                 checkNames(name, Buffer.from(source), owner.stage.covered, owner.module);
             }
 
-            if (!isModule(owner.stage, name, source)) {
+            if (stagedFormat(name) !== "json" && !isModule(owner.stage, name, source)) {
                 throw new Error("A staged helper needs ES module syntax, not CommonJS.");
             }
 
             owner.stage.used.add(name);
 
-            return {
-                format: name.endsWith("ts") ? "module-typescript" : "module",
-                source,
-                shortCircuit: true,
-            };
+            return { format: stagedFormat(name), source, shortCircuit: true };
         },
     });
 }

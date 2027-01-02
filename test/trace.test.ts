@@ -411,3 +411,41 @@ test("Neon round 6 (4): a broken shared helper link holds nothing; a case varian
     );
     await assert.rejects(app!.loader.reload("nfoo.ts"), /waits for/);
 });
+
+test("Opus round 7 (1): a locked module's late import of its own unchanged JSON loads after a restart; changed bytes do not", async () => {
+    live("osj/d.json", '{"n":1}');
+    live(
+        "osj.ts",
+        'export default (_h: any, web: any) => { web.route("GET", "n", async () => (await import("./osj/d.json", { with: { type: "json" } })).default.n); };\n',
+    );
+    await onLocked("osj");
+    await app!.close();
+    app = await openApp(scriptedModel(), dataDir);
+    assert.equal(await call("osj"), "ran 1", "the approved bytes load");
+
+    live("osj/e.json", '{"n":1}');
+    live("osj/d.json", '{"n":2}');
+    await app.close();
+    app = await openApp(scriptedModel(), dataDir);
+    assert.doesNotMatch(await call("osj"), /ran 2/, "changed bytes wait for the owner");
+});
+
+test("Opus round 7 (2): a failed load puts back what require keeps: the running version still requires its file", async () => {
+    const source = (extra: string) =>
+        `import { createRequire } from "node:module";
+const req = createRequire(import.meta.url);
+${extra}
+export default (_h: any, web: any) => { web.route("GET", "n", () => req("./ofr/x.cjs").n); };
+`;
+
+    live("ofr/x.cjs", "module.exports = { n: 1 };\n");
+    live("ofr.ts", source(""));
+    app ??= await openApp(scriptedModel(), dataDir);
+    await app.setExtensionEnabled(owner(app), "ofr.ts", true);
+    assert.equal(await call("ofr"), "ran 1");
+    // A save that fails, and changed the file too.
+    live("ofr/x.cjs", "module.exports = { n: 2 };\n");
+    live("ofr.ts", source('throw new Error("broken save");'));
+    await assert.rejects(app.loader.reload("ofr.ts"), /broken save/);
+    assert.equal(await call("ofr"), "ran 1", "the running version is what it was");
+});

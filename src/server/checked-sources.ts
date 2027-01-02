@@ -22,7 +22,11 @@ export const CODE_FILE =
     /\.(?:[cm]?[jt]s|[jt]sx|css|html?|svg|png|jpe?g|gif|webp|ico|woff2?|wasm)$/i;
 
 /** 1 file of a trace: its real path, and the digest of its bytes. */
-export type Traced = { readonly real: string; readonly digest: string };
+/**
+ * 1 file of a trace: its real path, and the digest of its bytes. `data`: an own JSON file that the check read and no
+ * load imported yet; a late import of these bytes loads, but it is no part of the digest (Opus round 7).
+ */
+export type Traced = { readonly real: string; readonly digest: string; readonly data?: true };
 
 const MAX_FOLDERS = 1000;
 
@@ -188,7 +192,11 @@ export function checkedSources(
 export function traceNow(trace: Readonly<Record<string, Traced>>): Map<string, string> {
     const now = new Map<string, string>();
 
-    for (const [key, { real }] of Object.entries(trace)) {
+    for (const [key, { real, data }] of Object.entries(trace)) {
+        if (data) {
+            continue;
+        }
+
         try {
             now.set(key, sha(readFileSync(real)));
         } catch {
@@ -201,7 +209,9 @@ export function traceNow(trace: Readonly<Record<string, Traced>>): Map<string, s
 
 /** The digest of each file of a trace, as it loaded. */
 export function traceDigests(trace: Readonly<Record<string, Traced>>): Map<string, string> {
-    return new Map(Object.entries(trace).map(([key, { digest }]) => [key, digest]));
+    return new Map(
+        Object.entries(trace).flatMap(([key, { digest, data }]) => (data ? [] : [[key, digest]])),
+    );
 }
 
 /** The 1 digest of what a check read (`checkedSources` and `traceNow`), in the order of its keys. */
